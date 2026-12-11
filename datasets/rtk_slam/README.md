@@ -84,6 +84,12 @@ Topic 列表在 HF 卡片、ROS2 `metadata.yaml` 和 BAG 连接记录三处一�
   - 但 bag 记录时间与 header stamp 完全相同（差值为 0），`rosbag play` 又是按记录时间排序发布的，所以 FAST_LIO 收到的 IMU 时间戳是单调的。在 10 s 片段上验证：回退 0 次，dt 在 0.84–6.0 ms 之间。
   - 这一点很重要：FAST_LIO 一旦遇到 IMU 时间戳回退，会清空整个 IMU 缓冲区（`laserMapping.cpp:353`）。
 
+**数据缺口（已核实）**：stadtgarten_seq2 的 `/livox/imu` 比 `/livox/lidar` 早结束 58 s。
+- 原始 bag 的索引就是这样：IMU 截止于 1762270212.3，LiDAR 截止于 1762270270.3。
+- 所以 FAST_LIO 处理到 IMU 截止的时刻就停了（共 8631/9216 帧）。
+- 最后一个检查点 TS014 在 IMU 截止前约 21 s，不影响评测。
+- 其他三条序列的 IMU 和 LiDAR 起止时间一致。
+
 **时间同步**：LiDAR 和 IMU 通过 PPS 与 GNSS 时间硬同步，时间戳是 Unix 秒（PAPER §3.2）。
 
 **结论**：ROS1 bag 中 `/livox/lidar` 的类型正是 FAST_LIO `main` 分支编译依赖的 `livox_ros_driver::CustomMsg`。走 ROS1 时**不需要做任何消息转换，也不需要换算 IMU 单位**。

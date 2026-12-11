@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- Message-only build of livox_ros_driver (v1). The .msg files are copied
+     unmodified from third_party/livox_ros_driver at image build time, so the
+     md5sum matches the RTK-SLAM bags (e4d6829bdfe657cb6c21a746c86b21a6)
+     without building the Livox SDK. -->
+<package format="2">
+  <name>livox_ros_driver</name>
+  <version>2.6.0</version>
+  <description>Livox CustomMsg definitions only (star-slam wrapper)</description>
+  <maintainer email="noreply@example.com">star-slam</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>catkin</buildtool_depend>
+  <build_depend>message_generation</build_depend>
+  <depend>std_msgs</depend>
+  <exec_depend>message_runtime</exec_depend>
+</package>

@@ -1,0 +1,37 @@
+# RTK-SLAM data sources pinned for reproducibility (verified 2026-12-11).
+hf:
+  repo: Willyzw/rtk-slam-dataset
+  revision: 8abf10110b6e41ae2c9d0a03906d1027b48b8cf8
+  url: https://huggingface.co/datasets/Willyzw/rtk-slam-dataset/resolve/{revision}/{path}
+# Ground truth, RTK logs, calibration and official eval script. The repo has no
+# license, so it is cloned into $STAR_DATA_ROOT at run time and never vendored.
+eval_repo:
+  url: https://github.com/Willyzw/rtk-slam-eval.git
+  commit: f2921a58caf5a87c1f4f73b48c6f2a5e35f92924
+# Topics kept by `star fetch --slim` (chunk-level selection; chunks are copied verbatim).
+slim_topics: [/livox/lidar, /livox/imu, /gnss/fix]
+sequences:
+  construction_seq1:
+    path: ros1/construction_seq1.bag
+    size: 13000232253
+    sha256: 59d9999a08be220238ca258d5dedbb3b35edfca144826460e1fdc00b89c06c25
+  construction_seq2:
+    path: ros1/construction_seq2.bag
+    size: 10511661658
+    sha256: 4ce44c881eed5b66f9a6d16bead6b77842246b0cf277259bf820cf90909245fa
+  stadtgarten_seq1:
+    path: ros1/stadtgarten_seq1.bag
+    size: 29871086080
+    sha256: dea2c0f30829c4f7fe22f3b1b0a92a17b78d8cdfbfb4231fbf19197e568391fb
+  stadtgarten_seq2:
+    path: ros1/stadtgarten_seq2.bag
+    size: 16578590381
+    sha256: 6b3d4b9944354b29d45fac6b9acce80db34fabcb25085b83711197f3aafb30a5
+# Short excerpts used by CI. Taken from the sequence start (FAST_LIO needs the
+# static initialisation), slim-fetched, then reduced to the topics FAST_LIO needs.
+# stadtgarten_seq2 0-145 s contains checkpoints 4401, 4400, 4013 (49.8/77.5/137.8 s).
+clips:
+  smoke:
+    seq: stadtgarten_seq2
+    duration: 145
+    topics: [/livox/lidar, /livox/imu, /gnss/fix]

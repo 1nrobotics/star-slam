@@ -1,0 +1,86 @@
+"""star: one entry point for building, fetching, running and evaluating."""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+from .paths import REPO_ROOT
+
+IMAGE = "star-slam:dev"
+
+
+def cmd_build(args):
+    subprocess.run(["git", "-C", str(REPO_ROOT), "submodule", "update", "--init", "--recursive"], check=True)
+    subprocess.run(["docker", "build", "-f", str(REPO_ROOT / "docker" / "Dockerfile"),
+                    "-t", args.image, str(REPO_ROOT)], check=True)
+
+
+def cmd_fetch(args):
+    from .datasets import rtk_slam
+
+    if args.dataset != "rtk_slam":
+        sys.exit(f"unknown dataset {args.dataset}")
+    rtk_slam.fetch_eval_repo()
+    if args.clip:
+        rtk_slam.fetch_clip(args.clip)
+    seqs = rtk_slam.sequences() if args.seq == ["all"] else (args.seq or [])
+    for seq in seqs:
+        rtk_slam.fetch_sequence(seq, slim=not args.full)
+
+
+def cmd_convert(args):
+    from .convert.bag import Options, rewrite
+
+    pc2 = dict(x.split(":", 1) for x in args.pc2_to_custom)
+    opts = Options(include_topics=args.topics, exclude_topics=args.exclude or (),
+                   t_start=args.start, t_end=args.end, relative_time=args.relative,
+                   livox=args.livox, pc2_to_custom=pc2, pc2_time_field=args.pc2_time_field,
+                   pc2_time_unit=args.pc2_time_unit, pc2_drop_invalid=args.pc2_drop_invalid,
+                   imu_g_to_ms2=args.imu_g_to_ms2, gravity=args.gravity)
+    counts = rewrite(Path(args.src), Path(args.dst), opts, overwrite=args.overwrite)
+    for topic, n in sorted(counts.items()):
+        print(f"{n:8d}  {topic}")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="star")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    b = sub.add_parser("build", help="build the Docker image (ROS + methods from submodules)")
+    b.add_argument("--image", default=IMAGE)
+    b.set_defaults(func=cmd_build)
+
+    f = sub.add_parser("fetch", help="download dataset files into $STAR_DATA_ROOT")
+    f.add_argument("dataset", choices=["rtk_slam"])
+    f.add_argument("--seq", nargs="+", help="sequence names, or 'all'")
+    f.add_argument("--clip", help="named excerpt from the manifest (e.g. smoke)")
+    f.add_argument("--full", action="store_true", help="whole bag incl. camera (default: slim)")
+    f.set_defaults(func=cmd_fetch)
+
+    c = sub.add_parser("convert", help="convert/filter bags (ROS1 .bag <-> ROS2 dir)")
+    c.add_argument("src")
+    c.add_argument("dst", help="*.bag for ROS1, otherwise a ROS2 bag directory")
+    c.add_argument("--topics", nargs="+", help="keep only these topics")
+    c.add_argument("--exclude", nargs="+")
+    c.add_argument("--start", type=float, help="bag time [s] (see --relative)")
+    c.add_argument("--end", type=float)
+    c.add_argument("--relative", action="store_true", help="--start/--end relative to bag start")
+    c.add_argument("--livox", choices=["v1", "v2"], help="rewrite Livox CustomMsg to driver v1/v2")
+    c.add_argument("--pc2-to-custom", nargs="+", default=[], metavar="SRC:DST",
+                   help="convert PointCloud2 topic SRC to CustomMsg topic DST")
+    c.add_argument("--pc2-time-field", default="offset_time")
+    c.add_argument("--pc2-time-unit", default="ns", choices=["s", "ms", "us", "ns"])
+    c.add_argument("--pc2-drop-invalid", action="store_true")
+    c.add_argument("--imu-g-to-ms2", nargs="+", default=[], metavar="TOPIC")
+    c.add_argument("--gravity", type=float, default=9.80665)
+    c.add_argument("--overwrite", action="store_true")
+    c.set_defaults(func=cmd_convert)
+
+    args = p.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

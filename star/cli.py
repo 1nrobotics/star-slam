@@ -78,14 +78,32 @@ def _run_dirs(names):
 def cmd_eval(args):
     from .eval.run_eval import evaluate_run, format_summary
 
-    ok = True
+    failures = []
     for d in _run_dirs(args.runs):
         s = evaluate_run(d, cross_check=not args.no_cross_check)
         print(format_summary(s) + "\n")
         cc = s.get("cross_check")
-        ok &= cc is None or (cc["se3_agrees"] and cc["n_match"])
-    if not ok:
-        sys.exit("cross-check with the official script failed")
+        if cc is not None and not (cc["se3_agrees"] and cc["n_match"]):
+            failures.append(f"{d.name}: cross-check with the official script failed")
+        m = s["main"]
+        if args.require_all and (m["unmatched"] or m["checkpoints_in_span"] == 0):
+            failures.append(f"{d.name}: unmatched checkpoints {m['unmatched']}")
+        if args.max_rmse is not None:
+            for name, a in m["alignments"].items():
+                r = a["stats"]["all"]["rmse_3d"]
+                if r > args.max_rmse:
+                    failures.append(f"{d.name}: {name} RMSE {r:.3f} > {args.max_rmse}")
+    if failures:
+        sys.exit("\n".join(failures))
+
+
+def cmd_report(args):
+    from . import report
+
+    text = report.table([report.load(d) for d in _run_dirs(args.runs)])
+    print(text)
+    if args.out:
+        Path(args.out).write_text(text + "\n")
 
 
 def main(argv=None):
@@ -135,7 +153,14 @@ def main(argv=None):
     e = sub.add_parser("eval", help="checkpoint evaluation of run directories")
     e.add_argument("runs", nargs="+", help="run ids (under $STAR_DATA_ROOT/runs) or paths")
     e.add_argument("--no-cross-check", action="store_true")
+    e.add_argument("--max-rmse", type=float, help="fail if any alignment's RMSE 3D exceeds this [m]")
+    e.add_argument("--require-all", action="store_true", help="fail if a checkpoint is unmatched")
     e.set_defaults(func=cmd_eval)
+
+    rp = sub.add_parser("report", help="Markdown table of evaluated runs")
+    rp.add_argument("runs", nargs="+")
+    rp.add_argument("--out", help="also write the table to this file")
+    rp.set_defaults(func=cmd_report)
 
     args = p.parse_args(argv)
     args.func(args)

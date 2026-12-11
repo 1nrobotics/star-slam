@@ -7,7 +7,7 @@ name = "star-slam"
 version = "0.1.0"
 description = "Run and evaluate HKU MARS LiDAR SLAM methods on public datasets"
 license = "Apache-2.0"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = ["numpy", "scipy", "pyproj", "rosbags>=0.9", "pyyaml"]
 
 [project.optional-dependencies]

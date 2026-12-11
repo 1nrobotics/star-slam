@@ -25,7 +25,15 @@
 | construction_seq2 | 10.5 GB | 10.7 GB | 6.1 GB | 9:59 | 0.39 km | 16 |
 
 - 全部文件约 182 GB。**没有小于 1 GB 的序列或分段。**
-- 体积主要来自相机图像。ROS1 bag 里相机 chunk 和 LiDAR/IMU chunk 是分开的，而文件末尾的索引记录了每个 chunk 的偏移和它包含哪些 topic。因此可以按 Range 只下载 LiDAR/IMU/GNSS 所在的 chunk，拼成一个精简 bag（见 docs/plan.md）。
+- 体积主要来自相机图像。ROS1 bag 里相机 chunk 和 LiDAR/IMU chunk 是分开的，而文件末尾的索引记录了每个 chunk 的偏移和它包含哪些 topic。因此可以按 Range 只下载 LiDAR/IMU/GNSS 所在的 chunk，拼成一个精简 bag。
+- `star fetch rtk_slam --seq <seq>` 默认就是精简模式：chunk 原样拷贝，只重写索引。
+  - construction_seq2 精简后是 5.65 GB，原包 10.5 GB。
+  - 精简 bag 里仍然留着 `/livox/points`，因为它和 `/livox/lidar` 在同一批 chunk 里。
+  - `--full` 下载完整 bag，并校验 sha256。
+- `star fetch rtk_slam --clip smoke`：CI 用的片段。
+  - 内容是 stadtgarten_seq2 的前 145 s，只保留 `/livox/lidar`、`/livox/imu`、`/gnss/fix` 三个 topic，共 561 MB。
+  - 片段内包含 3 个检查点。
+  - 版本锁定信息（HF revision、各文件 sha256、eval 仓库 commit）都在 `manifest.yaml`。
 
 ## 2. 许可证
 
@@ -49,6 +57,7 @@ Topic 列表在 HF 卡片、ROS2 `metadata.yaml` 和 BAG 连接记录三处一�
 
 **CustomMsg（v1）**，BAG 中 md5 为 `e4d6829bdfe657cb6c21a746c86b21a6`：
 - `frame_id = livox_lidar`，每帧约 20256 个点
+- 用 `star convert --pc2-to-custom` 把 `/livox/points` 转成的 CustomMsg，和原生 `/livox/lidar` 逐点完全一致；header 时间戳相差几十 ns，来自 PointCloud2 自身的 stamp
 - `timebase` 等于 header stamp（单位 ns）
 - `offset_time` 单位为 **ns**，取值 0 ~ 1.002e8，即约 100 ms
 
@@ -70,7 +79,10 @@ Topic 列表在 HF 卡片、ROS2 `metadata.yaml` 和 BAG 连接记录三处一�
 - `frame_id = livox_imu`
 - 加速度已经是 **m/s²**，静止时 |a|≈9.81，说明发布前已从 Livox 原生的 g 换算过
 - 角速度单位 rad/s，orientation 全为 0
-- **注意**：IMU header stamp 在 bag 中存在少量回退。抽样的一个 chunk 里 1888 条中有 9 条 dt<0，最小为 −4.3 ms。原因 [未核实]。LiDAR 时间戳是单调的。
+- IMU 时间戳回退：已核实**不是问题**。
+  - 起初按 chunk 内的存储顺序读取时，看到过少量回退（抽样的一个 chunk 里 1888 条中有 9 条 dt<0）。
+  - 但 bag 记录时间与 header stamp 完全相同（差值为 0），`rosbag play` 又是按记录时间排序发布的，所以 FAST_LIO 收到的 IMU 时间戳是单调的。在 10 s 片段上验证：回退 0 次，dt 在 0.84–6.0 ms 之间。
+  - 这一点很重要：FAST_LIO 一旦遇到 IMU 时间戳回退，会清空整个 IMU 缓冲区（`laserMapping.cpp:353`）。
 
 **时间同步**：LiDAR 和 IMU 通过 PPS 与 GNSS 时间硬同步，时间戳是 Unix 秒（PAPER §3.2）。
 
@@ -96,8 +108,23 @@ Topic 列表在 HF 卡片、ROS2 `metadata.yaml` 和 BAG 连接记录三处一�
 - **表头**：`point_id,easting,northing,height,env,timestamp`
   - 示例行：`4000,512672.397,5403255.195,254.648,outdoor,1762267545.502774`
 - **坐标系**：UTM 32N / ETRS89
-  - height 的高程系统 [未核实]：评测代码里写死了约 48.2 m 的偏移
+  - height 是 **DHHN2016 正常高**（根据数据核实）：
+    - 在 RTK 固定、静止的室外检查点上，h_rtk(椭球高) − H_gt = 48.46–48.50 m（每条序列取中位数）。
+    - 扣掉天线高于底座的 0.262 m 后，得到 N ≈ 48.20–48.24 m。
+    - GCG2016 高程异常模型在两个场地给出的值是 48.19–48.25 m，和上面一致。
+  - 官方脚本用的是常数：SLAM 用 48.22 m，RTK 用 48.5 m（后者等于 48.22 m 加上杆臂高度）。
+  - 本仓库评测用 GCG2016，通过 PROJ 网格计算；交叉验证时改用常数 48.22 m，以复现官方结果。
 - **`env`**：取值为 outdoor、transition 或 indoor
+- **`rtk.txt` 的 status 列**（核实）：取值是 NMEA GGA 的定位质量码。每个状态下 `blh_std` 的中位数如下：
+
+  | status | 含义 | blh_std 中位数 |
+  |---|---|---|
+  | 4 | RTK 固定解 | 约 0.025 m |
+  | 5 | 浮点解 | 约 2.4 m |
+  | 2 | DGPS | 6–13 m |
+  | 1 | 单点解 | 极大 |
+
+  评测中的对齐 A 只用 status=4 且 std ≤ 0.10 m 的历元。
 - **`timestamp`**：表示该检查点被访问的时刻（传感器时间）
   - 作者的做法是先在 SLAM 轨迹上检测静止时段，再与检查点匹配，得到这张查找表，所有方法共用
   - **检测静止时段的代码没有公开**，只发布了结果时间戳

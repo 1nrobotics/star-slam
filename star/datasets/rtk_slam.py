@@ -114,5 +114,5 @@ def fetch_clip(clip: str) -> Path:
                                        relative_time=True), overwrite=True)
     print(f"clip {out}: {counts} ({out.stat().st_size / 1e6:.0f} MB)")
     tmp.unlink()
-    tmp.with_suffix(".slim.json").unlink(missing_ok=True)
+    tmp.with_name(tmp.name + ".json").unlink(missing_ok=True)
     return out

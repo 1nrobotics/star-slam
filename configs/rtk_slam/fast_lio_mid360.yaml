@@ -1,0 +1,57 @@
+# FAST_LIO (main@7cc4175d) parameters for RTK-SLAM (Livox Mid-360 + built-in IMU).
+# Loaded into the global ROS namespace, exactly like FAST_LIO's own launch files.
+# Source tags:
+#   [ds]     RTK-SLAM dataset (rtk-slam-eval@f2921a58 calib/calib.yaml, bag inspection)
+#   [yaml]   third_party/FAST_LIO/config/mid360.yaml
+#   [launch] third_party/FAST_LIO/launch/mapping_mid360.launch
+#   [star]   chosen by star-slam, reason given
+
+common:
+    lid_topic: "/livox/lidar"         # [ds] livox_ros_driver/CustomMsg (driver v1), 10 Hz
+    imu_topic: "/livox/imu"           # [ds] sensor_msgs/Imu, 200 Hz, acc already in m/s^2
+    time_sync_en: false               # [yaml] LiDAR and IMU are PPS-synchronised [ds, paper §3.2]
+    time_offset_lidar_to_imu: 0.0     # [yaml] same clock, no calibrated offset published [ds]
+
+preprocess:
+    lidar_type: 1                     # [yaml] 1 = Livox CustomMsg (uses per-point offset_time)
+    scan_line: 4                      # [yaml] Mid-360 has 4 lines (line field 0..3)
+    blind: 0.5                        # [yaml] metres
+
+mapping:
+    acc_cov: 0.1                      # [yaml]
+    gyr_cov: 0.1                      # [yaml]
+    b_acc_cov: 0.0001                 # [yaml]
+    b_gyr_cov: 0.0001                 # [yaml]
+    fov_degree: 360                   # [yaml]
+    det_range: 100.0                  # [yaml]
+    extrinsic_est_en: false           # [yaml] extrinsic is taken as known from the dataset
+    # LiDAR pose in the IMU frame (p_imu = R * p_lidar + T).
+    # [ds] calib.yaml lidar0.T_lidar_imu "LiDAR -> IMU (Livox MID360 manual)".
+    # FAST_LIO's mid360.yaml has the unrounded manual value [-0.011, -0.02329, 0.04412] (<0.3 mm apart).
+    extrinsic_T: [-0.011, -0.023, 0.044]
+    extrinsic_R: [1, 0, 0,
+                  0, 1, 0,
+                  0, 0, 1]            # [ds] rotation = identity
+
+publish:
+    path_en: false                    # [yaml] not needed; trajectory comes from /Odometry
+    scan_publish_en: true             # [yaml]
+    dense_publish_en: true            # [yaml] full undistorted scan (after point_filter_num)
+    scan_bodyframe_pub_en: true       # [yaml] /cloud_registered_body = per-frame scan in IMU frame,
+                                      #        recorded for the per-frame / BALM export
+
+pcd_save:
+    pcd_save_en: false                # [star] upstream accumulates every world-frame scan in RAM
+                                      #        until shutdown; the map is built offline from the
+                                      #        recorded scans instead (voxel-filtered map.pcd)
+    interval: -1                      # [yaml]
+
+# Top-level parameters (set in the launch file upstream)
+feature_extract_enable: false         # [launch] 0
+point_filter_num: 3                   # [launch] keep every 3rd point
+max_iteration: 3                      # [launch]
+filter_size_surf: 0.5                 # [launch]
+filter_size_map: 0.5                  # [launch]
+cube_side_length: 1000                # [launch]
+runtime_pos_log_enable: true          # [star] writes Log/fast_lio_time_log.csv (per-frame cost);
+                                      #        upstream launch default is 0

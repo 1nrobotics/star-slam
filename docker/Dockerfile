@@ -26,6 +26,8 @@ RUN . /opt/ros/noetic/setup.sh \
 
 # FAST_LIO writes Log/ and PCD/ under its source dir (ROOT_DIR); the entrypoint
 # points them at the mounted run directory.
+# Runs as the host user (docker run --user); allow the Log/PCD symlinks to be created.
+RUN cd /catkin_ws/src/FAST_LIO && mv Log Log.upstream && rm -rf PCD && chmod 777 .
 COPY docker/entrypoint.sh /entrypoint.sh
 COPY docker/ros /star_ros
 ENTRYPOINT ["/entrypoint.sh"]

@@ -144,5 +144,5 @@ def fetch_slim(url: str, out: Path, size: int, topics, t_start=None, t_end=None,
         "connections": {c.topic: c.msgtype for c in sel_conns},
         "time_range": [min(c.start_time for c in sel_chunks), max(c.end_time for c in sel_chunks)],
     }
-    out.with_suffix(".slim.json").write_text(json.dumps(summary, indent=2))
+    out.with_name(out.name + ".json").write_text(json.dumps(summary, indent=2))
     return summary

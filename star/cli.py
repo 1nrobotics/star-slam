@@ -44,6 +44,50 @@ def cmd_convert(args):
         print(f"{n:8d}  {topic}")
 
 
+def cmd_run(args):
+    import time
+
+    from .datasets import rtk_slam
+    from .methods import fast_lio
+    from .paths import runs_root
+
+    names = rtk_slam.sequences() if args.seq == ["all"] else args.seq
+    for name in names:
+        bag = rtk_slam.find_bag(name)
+        run_id = args.name or f"{args.method}_{name}_{time.strftime('%Y%m%d-%H%M%S')}"
+        out = runs_root() / run_id
+        print(f"== {run_id}: {bag}")
+        is_clip = name in rtk_slam.manifest().get("clips", {})
+        seq = rtk_slam.clip_seq(name) if is_clip else name
+        kw = {"config": Path(args.config)} if args.config else {}
+        fast_lio.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
+                     meta={"dataset": "rtk_slam", "sequence": seq, "input": name}, **kw)
+        print(f"run directory: {out}")
+
+
+def _run_dirs(names):
+    from .paths import runs_root
+
+    dirs = []
+    for n in names:
+        p = Path(n)
+        dirs.append(p if p.is_dir() else runs_root() / n)
+    return dirs
+
+
+def cmd_eval(args):
+    from .eval.run_eval import evaluate_run, format_summary
+
+    ok = True
+    for d in _run_dirs(args.runs):
+        s = evaluate_run(d, cross_check=not args.no_cross_check)
+        print(format_summary(s) + "\n")
+        cc = s.get("cross_check")
+        ok &= cc is None or (cc["se3_agrees"] and cc["n_match"])
+    if not ok:
+        sys.exit("cross-check with the official script failed")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="star")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -77,6 +121,21 @@ def main(argv=None):
     c.add_argument("--gravity", type=float, default=9.80665)
     c.add_argument("--overwrite", action="store_true")
     c.set_defaults(func=cmd_convert)
+
+    r = sub.add_parser("run", help="run a method on dataset sequences")
+    r.add_argument("method", choices=["fast_lio"])
+    r.add_argument("--seq", nargs="+", required=True, help="sequence or clip names, or 'all'")
+    r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
+    r.add_argument("--config", help="override the method config file")
+    r.add_argument("--name", help="run id (default: <method>_<seq>_<time>)")
+    r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")
+    r.add_argument("--image", default=IMAGE)
+    r.set_defaults(func=cmd_run)
+
+    e = sub.add_parser("eval", help="checkpoint evaluation of run directories")
+    e.add_argument("runs", nargs="+", help="run ids (under $STAR_DATA_ROOT/runs) or paths")
+    e.add_argument("--no-cross-check", action="store_true")
+    e.set_defaults(func=cmd_eval)
 
     args = p.parse_args(argv)
     args.func(args)

@@ -25,7 +25,7 @@ def test_slim_keeps_selected_topics_exactly(ros1_bag, tmp_path):
     summary = fetch_slim(f"file://{ros1_bag}", out, ros1_bag.stat().st_size, ["/livox/lidar"])
     assert out.stat().st_size == summary["size"] < ros1_bag.stat().st_size
     assert messages(out, ["/livox/lidar"]) == messages(ros1_bag, ["/livox/lidar"])
-    assert (tmp_path / "slim.slim.json").exists()
+    assert (tmp_path / "slim.bag.json").exists()
 
 
 def test_slim_time_window(ros1_bag, tmp_path):

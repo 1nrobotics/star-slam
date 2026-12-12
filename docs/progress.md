@@ -20,3 +20,7 @@
 - 第 7 步：CI 配置已写好（`.github/workflows/ci.yml`），**还没在 GitHub 上跑过**，等确定推送到哪个仓库
 - 核实了几项数据问题：IMU 时间戳回退其实不存在；GT 高程是 DHHN2016（用 GCG2016 换算）；status 4 是 RTK 固定解；stadtgarten_seq2 的 IMU 比 LiDAR 早结束 58 s
 - 单元测试 35 个，全部通过
+
+## 2026-12-12
+- 代码推送到 `1nrobotics/star-slam`。gh 令牌没有 `workflow` 权限，所以远端 main 不含 `.github/workflows/ci.yml`；CI 仍然**没在 GitHub 上跑过**
+- 重新跑了一次 smoke 片段（run `demo_live`），结果与上次一致；做了两个视频放在 `docs/media/`，说明见 `docs/results/phase1.md`

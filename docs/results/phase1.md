@@ -28,6 +28,8 @@ construction_seq2 按环境分组：
 
 ## 视频
 
+- [`docs/media/star-slam-demo.mp4`](../media/star-slam-demo.mp4)：95 s 的简短演示。先是仓库介绍和流程，然后是两条验收序列的加速重放（construction_seq2 20 倍速、stadtgarten_seq2 30 倍速），最后是汇总表。
+  重放画面由 2026-12-11 那两次验收运行自己的输出渲染，**不是屏幕录像**。
 - [`docs/media/star-slam-live-smoke.mp4`](../media/star-slam-live-smoke.mp4)：`star run fast_lio --seq smoke` 的 1 倍速重放（145 s）。
   画面由 2026-12-12 那次运行（run `demo_live`）自己的输出渲染：逐帧点云、位姿、FAST_LIO 耗时日志和资源采样，**不是屏幕录像**。
   这次运行的结果：1423 / 1428 帧位姿，3/3 检查点，对齐 A 0.070 m，对齐 B 0.046 m，单帧 p50 / p99 7.8 / 11.4 ms，CPU 48%，内存峰值 214 MB；与官方脚本的 SE3 差值 0.15 mm。

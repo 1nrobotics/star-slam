@@ -20,3 +20,13 @@
 - 第 7 步：CI 配置已写好（`.github/workflows/ci.yml`），**还没在 GitHub 上跑过**，等确定推送到哪个仓库
 - 核实了几项数据问题：IMU 时间戳回退其实不存在；GT 高程是 DHHN2016（用 GCG2016 换算）；status 4 是 RTK 固定解；stadtgarten_seq2 的 IMU 比 LiDAR 早结束 58 s
 - 单元测试 35 个，全部通过
+
+## 2026-12-12
+- 代码推送到 `1nrobotics/star-slam`。gh 令牌没有 `workflow` 权限，所以远端 main 不含 `.github/workflows/ci.yml`；CI 仍然**没在 GitHub 上跑过**
+- 重新跑了一次 smoke 片段（run `demo_live`），结果与上次一致；做了三个视频，放在 release `media` 的附件里（不进仓库），说明见 `docs/results/phase1.md`
+
+## 2026-12-13
+- 视频移出仓库：三个视频改放 release `media` 的附件，文档用链接，`.gitignore` 排除视频文件。带视频的 PR #1 关闭，分支删除
+- 新增 `AGENTS.md`（规则）和 `skills/`（第一个指南 `sequence-eval`），做法参照 star-nav
+- 新增 `docs/design.md`：star-slam 作为 star-nav 定位部分的整体设计，**提案，等确认**；里面第 7 节有 6 个待定问题
+- 决定保持 ROS1，不迁 ROS2。lightning-lm 对比时单独用 ROS2 镜像

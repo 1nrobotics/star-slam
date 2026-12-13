@@ -30,3 +30,5 @@
 - 新增 `AGENTS.md`（规则）和 `skills/`（第一个指南 `sequence-eval`），做法参照 star-nav
 - 新增 `docs/design.md`：star-slam 作为 star-nav 定位部分的整体设计，**提案，等确认**；里面第 7 节有 6 个待定问题
 - 决定保持 ROS1，不迁 ROS2。lightning-lm 对比时单独用 ROS2 镜像
+- 范围确认：本仓库目标是完整的定位系统，只用公开数据集，暂不接 star-nav；顺序是 FAST-LIO2 → BALM → lightning-lm
+- 写了 `docs/balm_notes.md`（**等确认**）：BALM 的示例程序把所有帧放进一个稠密窗口，两条验收序列（5870 / 8631 帧）内存放不下；它也不输出优化后的位姿。提出三种做法，推荐改用同实验室的 HBA

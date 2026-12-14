@@ -40,23 +40,34 @@ def reanchor(p0, q0, p, q):
 
 
 def refine(src: Path, out: Path, image: str, layers: int = 3, passes: int = 1,
-           threads: int = 16) -> dict:
+           threads: int = 16, init: str | None = None) -> dict:
+    """`init`: trajectory file of `src` to start from (e.g. traj_final.tum) instead of the poses
+    stored with the frames. The scans come from `src`, or from its source run for replays."""
     src, out = src.resolve(), out.resolve()
-    t, p, R = export.read_balm_poses(src / "frames" / "alidarPose.csv")
+    src_meta = json.loads((src / "meta.json").read_text())
+    fsrc = src if (src / "frames").is_dir() else src.parent / src_meta.get("source_run", "")
+    if not (fsrc / "frames").is_dir():
+        raise FileNotFoundError(f"no frames/ in {src} or its source run")
+    t, p, R = export.read_balm_poses(fsrc / "frames" / "alidarPose.csv")
     q = Rotation.from_matrix(R).as_quat()
+    if init:
+        ti, pi, qi = export.read_tum(src / init)
+        j, ok = export.snap_times(t, ti, tol=1e-4)
+        if not ok.all():
+            raise RuntimeError(f"{init}: no pose for {int((~ok).sum())} of {len(t)} scans")
+        p, q = pi[j], qi[j]
     data = out / "hba"
     (data / "pcd").mkdir(parents=True)
     for i in range(len(t)):
-        os.link(src / "frames" / f"full{i}.pcd", data / "pcd" / f"{i}.pcd")
+        os.link(fsrc / "frames" / f"full{i}.pcd", data / "pcd" / f"{i}.pcd")
     write_hba_poses(data / "pose.json", p, q)
     shutil.copy(data / "pose.json", data / "pose_in.json")
     shutil.copy(src / "traj_imu.tum", out / "traj_imu.tum")
-    src_meta = json.loads((src / "meta.json").read_text())
     image_id = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", image],
                               capture_output=True, text=True, check=True).stdout.strip()
     meta = {**src_meta, "method": f"{src_meta.get('method')}+hba", "source_run": src.name,
             "image": image, "image_id": image_id, "hba_commit": git_rev(REPO_ROOT / "third_party" / "HBA"),
-            "hba": {"layers": layers, "passes": passes, "threads": threads},
+            "hba": {"layers": layers, "passes": passes, "threads": threads, "init": init or "frames/alidarPose.csv"},
             "star_commit": git_rev(REPO_ROOT)}
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
 

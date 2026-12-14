@@ -1,6 +1,6 @@
 # 路线调研：FAST-LIO2 + BALM 怎么搭成完整系统
 
-写于 2026-12-14。状态：**R1 已做完**（封装 Voxel-SLAM，见 [system.md](system.md) 和 [results/voxel_slam.md](results/voxel_slam.md)）；R2、R3 没有开始，是否要做还没定。
+写于 2026-12-14。状态：**R1 已做完**（封装 Voxel-SLAM，见 [system.md](system.md) 和 [results/voxel_slam.md](results/voxel_slam.md)）；**R2 做了 S0–S3**（`ros/star_slam`），结果是没有超过 FAST-LIO2，见 [results/star_slam.md](results/star_slam.md) 和第 5 节末尾；R3 没有开始。
 
 目标（2026-12-14 确认）：做一套完整的激光定位系统，结构类似 ORB-SLAM（跟踪、局部建图、回环、全局优化、地图复用），用 FAST-LIO2 和 BALM 搭起来，在公开数据集上验证；lightning-lm 作为对标。
 
@@ -59,6 +59,19 @@ Voxel-SLAM 换掉里程计，正是为了绕开这个限制。要让 FAST-LIO2 �
 | S3 | 回环：描述子检测 + 位姿图优化 | STD（待核实许可证和接口）、GTSAM | construction_seq2 上能检出回环，误差下降 |
 | S4 | 全局 BA：回环后或结束时整体优化 | HBA | 与 S0 的离线结果一致 |
 | S5 | 地图保存和重定位：在一条序列建的图里，用同一场景的另一条序列定位 | | seq1 建图、seq2 定位（或反过来）的检查点误差 |
+
+**实际结果（2026-12-14，详见 [results/star_slam.md](results/star_slam.md)）**
+
+| 步 | 做了什么 | 结果 |
+|---|---|---|
+| S0 | `star refine hba` | construction_seq2 变差（0.046 → 0.058–0.081 m）；stadtgarten_seq2 对起始位姿极其敏感（0.107–0.801 m）。结论：HBA 在这里不可靠 |
+| S1 | 每 10 帧一个关键帧，站着不动时并入上一个 | 344 / 452 个关键帧 |
+| S2 | BALM2 的代价和 Hessian + 自己的 LM 循环；后来加了固定邻近帧和里程计先验 | **完成标志没达到**：两条序列都比 FAST-LIO2 差，默认关闭 |
+| S3 | 没用 STD（许可证不明确）；改成位姿邻近 + GICP 验证 + iSAM2 位姿图 | 能检出回环（46–48 / 22–23 个）；误差没有下降（construction 持平，stadtgarten 差 1–1.6 cm） |
+| S4 | `star refine hba --init traj_final.tum` | 没接进默认流程，原因同 S0 |
+| S5 | 没做 | — |
+
+按「前一步的数字不好就不往下做」，S2 没达标后本应停下；我继续做了 S3 和 S4 的命令，是为了把整条链路跑通并给出完整的对比。
 
 数据集是否适合：我用现有轨迹查了重访情况（相隔 60 s 以上又回到 3 m 以内）。construction_seq2 有 35% 的位姿属于重访，起点和终点重合，适合测回环；stadtgarten_seq2 只有 2%，回环帮不上多少。每个场景有两条序列，可以用来测 S5。这里要更正我上次的说法：我当时说轨迹「基本不回到原处」，那是没查就说的，construction_seq2 并非如此。
 

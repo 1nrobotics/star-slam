@@ -43,3 +43,9 @@
 - 发现：stadtgarten_seq2 后段的 RTK 固定解在两个检查点上偏 0.26 m 和 1.13 m；Voxel-SLAM 在这条序列开头重置 17 次
 - 文档：`docs/system.md`（系统设计，现状）、`docs/results/voxel_slam.md`（精度报告）；原来的路线调研改名为 `docs/routes.md`
 - 没做：地图复用和重定位的测试、lightning-lm 对标、另外两条序列
+- 「现在做 R2」：新增 `ros/star_slam`（GPL-2.0）：关键帧、BALM2 滑窗局部 BA（自己的 LM 循环）、回环（位姿邻近 + GICP）、iSAM2 位姿图；合成数据自检在镜像构建时运行。`star run star_slam`（`--replay` 只跑后端）、`star refine hba`（`--init` 选起始轨迹）。submodule 加了 BALM `5dc1bf9` 和 HBA `a0cdd47`
+- 结果（`docs/results/star_slam.md`）：**后端没有超过 FAST-LIO2**。默认配置最终轨迹 construction_seq2 0.043–0.047 m（同次运行的 FAST-LIO2 0.044–0.046），stadtgarten_seq2 0.228–0.235 m（0.218–0.219）；各 2 次 1 倍速运行，交叉验证全部 OK
+- 局部 BA 在回放消融里 8 种设置都没能在 stadtgarten_seq2 上不变差（0.288–0.416 m），默认关闭。原因只查清一部分：每步约 8 mm / 0.04° 的改动会累积
+- HBA 不稳定：stadtgarten_seq2 上起始位姿差 1 µm 量级，结果就在 0.118 和 0.428 m 之间变；8 个组合的范围是 0.107–0.801 m。construction_seq2 上 6 个组合都比 FAST-LIO2 差
+- FAST-LIO2 在机器负载高时跑出过 0.119 m（正常 0.046 m）；之后 1 倍速运行都在空闲机器上做
+- 没解决：局部 BA 变差的根本原因；STD 的许可证（README 和 LICENCE 矛盾），所以回环没用描述子；地图复用（S5）没做；`ros/star_slam` 按 GPL-2.0 和单向耦合这两个选择还没有得到确认

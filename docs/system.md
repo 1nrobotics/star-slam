@@ -130,6 +130,32 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 
 上游代码没有任何修改。许可证见 [licenses.md](licenses.md)：Voxel-SLAM 和 FAST_LIO 都是 GPL-2.0，在容器里编译成独立程序；本仓库的 Python 代码不链接它们。
 
+## 7a. star_slam（路线 R2，实验性）
+
+`ros/star_slam` 是我们自己写的后端，接在未修改的 FAST-LIO2 后面。精度没有超过 FAST-LIO2（[results/star_slam.md](results/star_slam.md)），所以主系统仍然是 Voxel-SLAM；这一节记录它的结构。
+
+```
+/livox/lidar, /livox/imu ─▶ FAST-LIO2（未修改）─▶ /Odometry, /cloud_registered_body
+                                                      │
+                                    star_slam 节点 ◀──┘
+                                      ├ 关键帧：10 帧扫描按 FAST-LIO2 的相对位姿合并（0.1 m 降采样）
+                                      ├ 局部建图：BALM2 滑窗 BA（默认关闭）
+                                      ├ 回环：位姿邻近候选 → GICP 验证
+                                      └ 位姿图：GTSAM iSAM2
+                                      ▼
+                          /star_slam/odometry = 修正量 × FAST-LIO2 位姿
+                          ~finish 服务：写出全部位姿、关键帧、回环、耗时
+```
+
+| 项目 | 内容 |
+|---|---|
+| 启动 | `star run star_slam --seq <序列>`；`--replay <run>` 只在一份录下来的 FAST-LIO2 输出上跑后端；`launch/star_slam.launch` 启动同样的两个节点 |
+| 耦合 | 单向。后端不修正 FAST-LIO2 的地图，FAST-LIO2 的漂移只能事后在位姿上补 |
+| BALM2 的用法 | 只包含 `bavoxel.hpp` 和 `tools.hpp`（一个编译单元），用它的体素划分、代价和 Hessian；LM 循环是自己写的，因为上游的优化函数在平面不够时直接 `exit(0)`，并且不释放八叉树 |
+| 自检 | `star_slam_selftest`（合成数据），镜像构建时运行，不过就构建失败 |
+| 许可证 | GPL-2.0（链接了 BALM） |
+| 限制 | 回环靠位姿邻近找候选：漂移超过搜索半径（3 m）就找不到，也不能在没有初值时重定位；没有地图保存和复用 |
+
 ## 8. 已知限制
 
 | 限制 | 影响 | 可能的处理 |
@@ -149,4 +175,4 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 2. **另外两条序列**：construction_seq1、stadtgarten_seq1，并把每个设置跑满 3 次。
 3. **lightning-lm 对标**：单独的 ROS2 镜像，用同一套评测。
 4. **stadtgarten_seq2 初始化问题**的原因。
-5. 是否还要做 R2（FAST-LIO2 + BALM 自己搭后端）：现在有了 Voxel-SLAM 的数字作参照，construction_seq2 上它的最终轨迹比 FAST-LIO2 好 0.6 cm，stadtgarten_seq2 上好 7 cm。R2 要做到这个水平才有意义。
+5. R2 已经做了（第 7a 节）：没有达到 Voxel-SLAM 的水平，也没有超过 FAST-LIO2。要不要继续，取决于是否接受改 FAST-LIO2（路线 R3，双向耦合），或者查清局部 BA 变差的原因。

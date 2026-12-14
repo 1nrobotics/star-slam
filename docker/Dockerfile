@@ -45,7 +45,7 @@ RUN set -e; for d in /patches/*/; do [ -d "$d" ] || continue; pkg=$(basename "$d
 RUN . /opt/ros/noetic/setup.sh \
     && catkin config --extend /opt/ros/noetic --cmake-args -DCMAKE_BUILD_TYPE=Release \
     && catkin build --no-status -j"$(nproc)" \
-    && . devel/setup.sh && rosrun star_slam star_slam_selftest
+    && devel/lib/star_slam/star_slam_selftest
 
 # FAST_LIO writes Log/ and PCD/ under its source dir (ROOT_DIR); the entrypoint
 # points them at the mounted run directory.

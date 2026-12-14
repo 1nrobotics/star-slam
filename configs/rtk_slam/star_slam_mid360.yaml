@@ -14,7 +14,9 @@ star_slam:
         min_rot_deg: 5.0       # [star]    min_rot_deg joins the previous keyframe (standing still)
         downsample: 0.1        # [hba] m, HBA's downsample_size for its input scans
     local_ba:
-        enable: true
+        enable: false          # [star] off by default: on both acceptance sequences the sliding-window BA
+                                # made the trajectory worse than FAST_LIO's at every prior strength tried
+                                # (docs/results/star_slam.md, section 3). The code and self-test stay.
         window: 10             # [star] keyframes; Voxel-SLAM and HBA also use windows of 10
         fixed_neighbors: 10    # [star] older keyframes nearest to the newest one, held fixed: ties the
         neighbor_radius: 10.0  # [star] m  window to the map built so far (ORB-SLAM's fixed covisible keyframes)

@@ -38,3 +38,8 @@
 - 写了 `docs/system.md`（**等确认**）：调研了港大把 BALM 接到里程计上的三种方式（BALM 第一版的后端、离线 HBA、Voxel-SLAM），核心难点是 FAST-LIO2 的地图不能被后端修正，只能单向耦合；提出三条路线和分步计划
 - 实测重访情况：construction_seq2 有 35% 的位姿属于重访，stadtgarten_seq2 只有 2%
 - README 和 AGENTS.md 按新定位改写；GitHub 仓库描述已设置。仓库结构的调整还没做，等路线确认
+- 按「先做 R1」封装了 Voxel-SLAM（`70fc8a28`，submodule，上游未改）：镜像加 GTSAM 4.0.3；`star run voxel_slam`；导出实时轨迹（来自 TF）和最终轨迹（来自 `alidarState.txt`）；`star eval` 两条轨迹都评，并新增 RTK 自身在检查点上的误差
+- 两条序列各跑 2 次。对齐 B 的 3D RMSE：construction_seq2 最终 0.040 m（FAST-LIO2 0.046），stadtgarten_seq2 最终 0.145 m（FAST-LIO2 0.218）；实时轨迹 0.050–0.051 / 0.179 m。官方脚本交叉验证 10/10 通过
+- 发现：stadtgarten_seq2 后段的 RTK 固定解在两个检查点上偏 0.26 m 和 1.13 m；Voxel-SLAM 在这条序列开头重置 17 次
+- 文档：`docs/system.md`（系统设计，现状）、`docs/results/voxel_slam.md`（精度报告）；原来的路线调研改名为 `docs/routes.md`
+- 没做：地图复用和重定位的测试、lightning-lm 对标、另外两条序列

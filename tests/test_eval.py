@@ -3,6 +3,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from star.eval import align, checkpoints as C, geo
+from star.eval.run_eval import rtk_baseline
 
 RNG = np.random.default_rng(0)
 
@@ -98,6 +99,10 @@ def test_evaluate_recovers_both_alignments():
         assert st["all"]["rmse_3d"] < 1e-6, name
         assert st["indoor"]["n"] == 2
     np.testing.assert_allclose(np.array(res["alignments"]["rtk"]["R"]), R, atol=1e-8)
+    # RTK moved to the base centre with the aligned SLAM attitude must hit the same points.
+    rb = rtk_baseline(res, (t, p, q_slam), gt, rtk, calib)
+    assert rb["n"] == 4 and rb["usable_fraction"] == 1.0
+    assert rb["stats_rtk_only"]["rmse_3d"] < 1e-6
 
 
 def test_enu_roundtrip_and_scale():

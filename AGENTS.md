@@ -1,6 +1,6 @@
 # AGENTS.md
 
-star-slam 是一套激光定位系统（FAST-LIO2 + BALM，结构类似 ORB-SLAM）和它的验证工具，见 [docs/system.md](docs/system.md)。以后可能作为 [star-nav](https://github.com/1nrobotics/star-nav) 的定位部分（[docs/design.md](docs/design.md)，已推迟）。
+star-slam 是一套激光惯性定位系统和它的验证工具。定位算法目前是原样封装的 Voxel-SLAM，FAST-LIO2 作对比，见 [docs/system.md](docs/system.md)。以后可能作为 [star-nav](https://github.com/1nrobotics/star-nav) 的定位部分（[docs/design.md](docs/design.md)，已推迟）。
 在这个仓库里工作的编码 agent 和贡献者都按本文件做。写法参照 star-nav 的 `AGENTS.md`。
 
 ## 优先级

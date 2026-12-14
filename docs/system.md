@@ -63,6 +63,8 @@
 | 全局建图 | 运行中按 10 个关键帧一组做 BA；收到 `finish` 后对全部关键帧做一次全局优化，结果再进位姿图 | `GBA/voxel_size: 2`，`total_max_iter: 6` |
 | 多会话 | 启动时可读入以前保存的会话（`previous_map`），回环检索会跨会话进行 | 未使用 |
 
+里程计和局部建图是怎么配合的（滤波配准 → 滑窗 BA → 位姿和地图回写），逐步的说明和源码行号见 [voxel_slam_odometry.md](voxel_slam_odometry.md)。
+
 拿不准的：全局建图线程在运行中和结束时各做了什么，我是从变量名和调用关系读出来的（`thd_globalmapping`、`topDownProcess`、`HBA_add_edge`），没有逐行核对。
 
 ## 4. 接口
@@ -154,6 +156,7 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 | BALM2 的用法 | 只包含 `bavoxel.hpp` 和 `tools.hpp`（一个编译单元），用它的体素划分、代价和 Hessian；LM 循环是自己写的，因为上游的优化函数在平面不够时直接 `exit(0)`，并且不释放八叉树 |
 | 自检 | `star_slam_selftest`（合成数据），镜像构建时运行，不过就构建失败 |
 | 许可证 | GPL-2.0（链接了 BALM） |
+| 局部 BA 为什么关着 | 它用最近几十米的点、不带 IMU，重估 FAST-LIO2 已经估过的位姿，结果不好于 FAST-LIO2（[results/star_slam.md](results/star_slam.md) 第 3a 节）。Voxel-SLAM 的做法和差别见 [voxel_slam_odometry.md](voxel_slam_odometry.md) |
 | 限制 | 回环靠位姿邻近找候选：漂移超过搜索半径（3 m）就找不到，也不能在没有初值时重定位；没有地图保存和复用 |
 
 ## 8. 已知限制

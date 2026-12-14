@@ -130,3 +130,68 @@ def export_run(record_bag: Path, out: Path, map_voxel: float = 0.1, frames: bool
     write_pcd(out / "map.pcd", pts)
     stats.update(frames=len(ft), map_points=len(pts), map_voxel=map_voxel)
     return stats
+
+
+def snap_times(stamps: np.ndarray, ref: np.ndarray, tol: float = 0.05):
+    """Index of the nearest `ref` time for each stamp, and whether it is within `tol`."""
+    j = np.clip(np.searchsorted(ref, stamps), 1, len(ref) - 1)
+    j = np.where(np.abs(ref[j - 1] - stamps) < np.abs(ref[j] - stamps), j - 1, j)
+    return j, np.abs(ref[j] - stamps) < tol
+
+
+def export_voxel_slam(out: Path, map_voxel: float = 0.1, session: str = "session") -> dict:
+    """Voxel-SLAM run -> traj_imu.tum (real-time), traj_final.tum (after global BA), map.pcd.
+
+    Final: `alidarState.txt`, one line per scan: scan-end time, IMU position, quaternion xyzw, ...
+    Real-time: the TF /camera_init -> /aft_mapped recorded under sim time. Its stamp is the bag
+    clock when the pose was published (100 Hz clock, so within about +-10 ms of the scan end);
+    each one is moved to the scan-end time of the matching final pose. Poses published before
+    the first final pose come from initialisation attempts that upstream then reset, in frames
+    that no longer exist, and are dropped. Poses after the last final pose (the scans still in
+    the sliding window at the end) keep their clock stamp.
+    """
+    sdir = out / "voxel_slam" / session
+    st = np.loadtxt(sdir / "alidarState.txt", ndmin=2)
+    ft, fp, fq = st[:, 0], st[:, 1:4], st[:, 4:8]
+    write_tum(out / "traj_final.tum", ft, fp, fq)
+
+    ts, ps, qs = [], [], []
+    with AnyReader([out / "record.bag"]) as r:
+        for c, _, raw in r.messages(connections=[c for c in r.connections if c.topic == "/tf"]):
+            for tr in r.deserialize(raw, c.msgtype).transforms:
+                if tr.child_frame_id.strip("/") != "aft_mapped":
+                    continue
+                v, q = tr.transform.translation, tr.transform.rotation
+                ts.append(tr.header.stamp.sec + tr.header.stamp.nanosec * 1e-9)
+                ps.append((v.x, v.y, v.z))
+                qs.append((q.x, q.y, q.z, q.w))
+    ts, ps, qs = np.array(ts), np.array(ps), np.array(qs)
+    j, ok = snap_times(ts, ft)
+    offset = ts[ok] - ft[j[ok]]
+    tail = ~ok & (ts > ft[-1])
+    t_rt = np.where(ok, ft[j], ts)
+    keep = np.flatnonzero(ok | tail)
+    keep = keep[np.r_[True, np.diff(t_rt[keep]) > 0]]  # one pose per time stamp
+    write_tum(out / "traj_imu.tum", t_rt[keep], ps[keep], qs[keep])
+
+    vmap = VoxelMap(map_voxel)
+    Rf = Rotation.from_quat(fq).as_matrix()
+    n_frames = 0
+    for i in range(len(ft)):
+        f = sdir / f"{i}.pcd"
+        if not f.exists():
+            continue
+        xyzi = read_pcd_xyzi(f).copy()
+        xyzi[:, :3] = xyzi[:, :3] @ Rf[i].T + fp[i]
+        vmap.add(xyzi)
+        n_frames += 1
+    pts = vmap.points()
+    write_pcd(out / "map.pcd", pts)
+
+    log = out / "voxel_slam.log"
+    resets = log.read_text(errors="ignore").count("]: Reset") if log.exists() else None
+    pct = (lambda a: [float(x) for x in np.percentile(a, [1, 50, 99])]) if ok.any() else (lambda a: [])
+    return {"poses_final": len(ft), "poses_realtime": len(keep), "tf_received": len(ts),
+            "tf_matched_to_scan": int(ok.sum()), "tf_dropped_before_init": int((~ok & ~tail).sum()),
+            "tf_stamp_minus_scan_end_s_p1_p50_p99": pct(offset),
+            "resets_logged": resets, "frames": n_frames, "map_points": len(pts), "map_voxel": map_voxel}

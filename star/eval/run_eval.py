@@ -21,17 +21,22 @@ def _load(seq, geoid):
     return gt, frame, rtk
 
 
-def evaluate_run(run_dir: Path, cross_check: bool = True) -> dict:
+def evaluate_run(run_dir: Path, cross_check: bool = True, traj: str = "traj_imu.tum",
+                 out_name: str = "eval") -> dict:
+    """Evaluate one trajectory of a run. `traj_imu.tum` is the real-time trajectory; methods
+    with a back end also write `traj_final.tum` (poses after all optimisation)."""
     meta = json.loads((run_dir / "meta.json").read_text())
     seq = meta["sequence"]
     calib = checkpoints.Calib.load(rtk_slam.calib_yaml())
-    traj = read_tum(run_dir / "traj_imu.tum")
-    out = run_dir / "eval"
+    traj_name = traj
+    traj = read_tum(run_dir / traj_name)
+    out = run_dir / out_name
     out.mkdir(exist_ok=True)
 
     gt, frame, rtk = _load(seq, "gcg2016")
     main = checkpoints.evaluate(traj, gt, rtk, calib, mode="stationary")
-    summary = {"sequence": seq, "input": meta.get("input", seq), "enu_origin": frame.origin,
+    summary = {"sequence": seq, "input": meta.get("input", seq), "method": meta.get("method"),
+               "trajectory": traj_name, "enu_origin": frame.origin,
                "geoid": "GCG2016", "main": main}
 
     # Base-center trajectory after alignment A, in the ENU frame (for plots / official script).
@@ -82,7 +87,7 @@ def _write_points(path: Path, res: dict) -> None:
 
 def format_summary(s: dict) -> str:
     m = s["main"]
-    lines = [f"## {s['input']} ({s['sequence']}): {m['checkpoints_matched']}/{m['checkpoints_in_span']} "
+    lines = [f"## {s['input']} ({s['sequence']}) {s.get('method') or ''} {s.get('trajectory', '')}: {m['checkpoints_matched']}/{m['checkpoints_in_span']} "
              f"checkpoints, association={m['association']}"]
     lines.append("| alignment | group | n | RMSE 3D [m] | RMSE horiz | RMSE vert | max 3D |")
     lines.append("|---|---|---|---|---|---|---|")

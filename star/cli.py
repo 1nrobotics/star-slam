@@ -48,7 +48,7 @@ def cmd_run(args):
     import time
 
     from .datasets import rtk_slam
-    from .methods import fast_lio
+    from .methods import fast_lio, voxel_slam
     from .paths import runs_root
 
     names = rtk_slam.sequences() if args.seq == ["all"] else args.seq
@@ -60,7 +60,8 @@ def cmd_run(args):
         is_clip = name in rtk_slam.manifest().get("clips", {})
         seq = rtk_slam.clip_seq(name) if is_clip else name
         kw = {"config": Path(args.config)} if args.config else {}
-        fast_lio.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
+        method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam}[args.method]
+        method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
                      meta={"dataset": "rtk_slam", "sequence": seq, "input": name}, **kw)
         print(f"run directory: {out}")
 
@@ -82,6 +83,10 @@ def cmd_eval(args):
     for d in _run_dirs(args.runs):
         s = evaluate_run(d, cross_check=not args.no_cross_check)
         print(format_summary(s) + "\n")
+        if (d / "traj_final.tum").exists():
+            sf = evaluate_run(d, cross_check=not args.no_cross_check, traj="traj_final.tum",
+                              out_name="eval_final")
+            print(format_summary(sf) + "\n")
         cc = s.get("cross_check")
         if cc is not None and not (cc["se3_agrees"] and cc["n_match"]):
             failures.append(f"{d.name}: cross-check with the official script failed")
@@ -100,7 +105,7 @@ def cmd_eval(args):
 def cmd_report(args):
     from . import report
 
-    text = report.table([report.load(d) for d in _run_dirs(args.runs)])
+    text = report.table([s for d in _run_dirs(args.runs) for s in report.load_all(d)])
     print(text)
     if args.out:
         Path(args.out).write_text(text + "\n")
@@ -141,7 +146,7 @@ def main(argv=None):
     c.set_defaults(func=cmd_convert)
 
     r = sub.add_parser("run", help="run a method on dataset sequences")
-    r.add_argument("method", choices=["fast_lio"])
+    r.add_argument("method", choices=["fast_lio", "voxel_slam"])
     r.add_argument("--seq", nargs="+", required=True, help="sequence or clip names, or 'all'")
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
     r.add_argument("--config", help="override the method config file")

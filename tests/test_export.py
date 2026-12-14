@@ -43,3 +43,10 @@ def test_voxel_map_keeps_one_point_per_voxel():
     vm.add(np.array([[0.5, 0.5, 0.5, 4], [5, 5, 5, 5]], np.float32))
     out = vm.points()
     assert len(out) == 3 and set(out[:, 3]) == {1, 3, 5}
+
+
+def test_snap_times_nearest_within_tolerance():
+    ref = np.array([10.0, 10.1, 10.2])
+    j, ok = export.snap_times(np.array([9.0, 10.004, 10.095, 10.26, 10.21]), ref)
+    assert list(ok) == [False, True, True, False, True]
+    assert list(j[ok]) == [0, 1, 2]

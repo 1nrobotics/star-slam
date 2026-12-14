@@ -7,3 +7,9 @@
 [submodule "third_party/Voxel-SLAM"]
 	path = third_party/Voxel-SLAM
 	url = https://github.com/hku-mars/Voxel-SLAM.git
+[submodule "third_party/HBA"]
+	path = third_party/HBA
+	url = https://github.com/hku-mars/HBA.git
+[submodule "third_party/BALM"]
+	path = third_party/BALM
+	url = https://github.com/hku-mars/BALM.git

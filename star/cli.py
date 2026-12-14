@@ -66,6 +66,17 @@ def cmd_run(args):
         print(f"run directory: {out}")
 
 
+def cmd_refine(args):
+    from .methods import hba
+    from .paths import runs_root
+
+    src = _run_dirs([args.run])[0]
+    out = runs_root() / (args.name or f"{src.name}_hba")
+    info = hba.refine(src, out, args.image, layers=args.layers, passes=args.passes)
+    print(info)
+    print(f"run directory: {out}")
+
+
 def _run_dirs(names):
     from .paths import runs_root
 
@@ -154,6 +165,15 @@ def main(argv=None):
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")
     r.add_argument("--image", default=IMAGE)
     r.set_defaults(func=cmd_run)
+
+    rf = sub.add_parser("refine", help="offline global BA of an existing run (new run directory)")
+    rf.add_argument("method", choices=["hba"])
+    rf.add_argument("run", help="source run id or path (needs frames/)")
+    rf.add_argument("--name", help="run id of the result (default: <run>_hba)")
+    rf.add_argument("--layers", type=int, default=3, help="HBA total_layer_num (upstream launch: 3)")
+    rf.add_argument("--passes", type=int, default=1, help="number of consecutive HBA runs")
+    rf.add_argument("--image", default=IMAGE)
+    rf.set_defaults(func=cmd_refine)
 
     e = sub.add_parser("eval", help="checkpoint evaluation of run directories")
     e.add_argument("runs", nargs="+", help="run ids (under $STAR_DATA_ROOT/runs) or paths")

@@ -8,7 +8,7 @@
 | GTSAM 4.0.3 (borglab) | 构建镜像时从源码编译，不放进仓库 | BSD | Voxel-SLAM 和 `ros/star_slam`（位姿图）的依赖 |
 | BALM (hku-mars) | submodule `third_party/BALM`（`5dc1bf9`） | GPL-2.0（仓库根目录 LICENSE） | `package.xml` 中写的是 `TODO`。不编译它的包，`ros/star_slam` 把 `bavoxel.hpp` 和 `tools.hpp` 当头文件库用 |
 | HBA (hku-mars) | submodule `third_party/HBA`（`a0cdd47`） | GPL-2.0 | 离线全局 BA，`star refine hba`；独立程序，通过文件交互 |
-| `ros/star_slam`（本仓库） | — | **GPL-2.0** | 编译时包含 BALM 的头文件，属于 BALM 的衍生作品，所以不是 Apache-2.0 |
+| `ros/star_slam`（本仓库） | — | **GPL-2.0**（2026-12-14 确认） | 编译时包含 BALM 的头文件，属于 BALM 的衍生作品，所以不是 Apache-2.0 |
 | PCL、Eigen、Ceres（Ubuntu 20.04 的包） | 镜像里 apt 安装 | BSD / MPL-2.0 / BSD | `ros/star_slam` 的回环验证用 PCL 的 GICP；Ceres 是 HBA 的依赖 |
 | STD (hku-mars) | **未引入** | 不明确 | 仓库的 LICENCE 文件是 GPL-2.0，README 写「仅限个人和学术使用，商用请联系」，两者矛盾；并且它需要 Ceres ≥ 2.1（镜像里是 1.14）。所以回环没有用它，等确认 |
 | rtk-slam-eval | 只在交叉验证时临时 clone，不放进仓库 | **无 LICENSE**（默认保留所有权利） | 不复制、不改写其代码 |

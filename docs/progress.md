@@ -32,3 +32,9 @@
 - 决定保持 ROS1，不迁 ROS2。lightning-lm 对比时单独用 ROS2 镜像
 - 范围确认：本仓库目标是完整的定位系统，只用公开数据集，暂不接 star-nav；顺序是 FAST-LIO2 → BALM → lightning-lm
 - 写了 `docs/balm_notes.md`（**等确认**）：BALM 的示例程序把所有帧放进一个稠密窗口，两条验收序列（5870 / 8631 帧）内存放不下；它也不输出优化后的位姿。提出三种做法，推荐改用同实验室的 HBA
+
+## 2026-12-14
+- 方向调整：仓库目标是自己的定位系统 `star_slam`（FAST-LIO2 + BALM，结构类似 ORB-SLAM），lightning-lm 只作对标；主程序不沿用上游 `benchmark_*` 的命名
+- 写了 `docs/system.md`（**等确认**）：调研了港大把 BALM 接到里程计上的三种方式（BALM 第一版的后端、离线 HBA、Voxel-SLAM），核心难点是 FAST-LIO2 的地图不能被后端修正，只能单向耦合；提出三条路线和分步计划
+- 实测重访情况：construction_seq2 有 35% 的位姿属于重访，stadtgarten_seq2 只有 2%
+- README 和 AGENTS.md 按新定位改写；GitHub 仓库描述已设置。仓库结构的调整还没做，等路线确认

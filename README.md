@@ -1,10 +1,15 @@
 # star-slam
 
-一个用于验证 LiDAR SLAM 的框架：一条命令运行港大 MARS 实验室的激光 SLAM 方法，并在公开数据集上得到可比的结果。
-本仓库不修改上游算法，只负责封装、数据适配和评测。
+一套激光定位系统，结构类似 ORB-SLAM：用 FAST-LIO2 做跟踪，用 BALM 做局部建图和全局优化，再加回环和地图复用。上游算法来自港大 MARS 实验室，本仓库不改它们的代码。
+仓库同时提供验证工具：一条命令在公开数据集上运行一个方法，并用检查点评测精度和性能。
 
-- 第一阶段：FAST-LIO2 × [RTK-SLAM 数据集](https://rtk-slam-dataset.github.io)，用检查点评测
-- 第二阶段：用 BALM2 对 FAST-LIO2 的结果做 BA 精修（计划中）
+| 部分 | 状态 |
+|---|---|
+| 跟踪：FAST-LIO2，在 [RTK-SLAM 数据集](https://rtk-slam-dataset.github.io)上验证 | 已完成，结果见 [docs/results/phase1.md](docs/results/phase1.md) |
+| 局部建图、回环、全局优化、地图复用 | 设计中，见 [docs/system.md](docs/system.md) |
+| 对标：lightning-lm、Voxel-SLAM | 计划中 |
+
+下面的命令是目前能用的部分。
 
 ## 依赖
 

@@ -36,8 +36,12 @@ int main(int argc, char **argv) {
   pnh.param("local_ba/window", prm.window, prm.window);
   pnh.param("local_ba/fixed_neighbors", prm.fixed_neighbors, prm.fixed_neighbors);
   pnh.param("local_ba/neighbor_radius", prm.neighbor_radius, prm.neighbor_radius);
+  pnh.param("local_ba/fixed_preceding", prm.fixed_preceding, prm.fixed_preceding);
   pnh.param("local_ba/odom_sigma_rot", prm.ba.odom_sigma_rot, prm.ba.odom_sigma_rot);
   pnh.param("local_ba/odom_sigma_trans", prm.ba.odom_sigma_trans, prm.ba.odom_sigma_trans);
+  pnh.param("local_ba/gravity_sigma", prm.ba.gravity_sigma, prm.ba.gravity_sigma);
+  pnh.param("local_ba/world_grid", prm.ba.world_grid, prm.ba.world_grid);
+  pnh.param("local_ba/grid_offset", prm.ba.grid_offset, prm.ba.grid_offset);
   pnh.param("local_ba/voxel_size", prm.ba.voxel_size, prm.ba.voxel_size);
   pnh.param("local_ba/max_iterations", prm.ba.max_iterations, prm.ba.max_iterations);
   pnh.param("local_ba/min_planes_per_frame", prm.ba.min_planes_per_frame, prm.ba.min_planes_per_frame);

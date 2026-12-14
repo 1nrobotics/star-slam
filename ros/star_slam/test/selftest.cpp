@@ -127,6 +127,52 @@ static void test_local_ba() {
   }
   CHECK(worst_t < 1e-3, "a strong prior holds the poses (moved %.5f m)", worst_t);
 
+  // 3a. gravity prior from the true attitudes: result as good, gain ratio near 1 (checks its
+  //     Jacobian); a very strong one from the noisy attitudes holds their roll and pitch.
+  const auto tilt_deg = [](const Pose &a, const Pose &b) {
+    const Eigen::Vector3d z = Eigen::Vector3d::UnitZ();
+    return std::acos(std::min(1.0, (a.linear().transpose() * z).dot(b.linear().transpose() * z))) * 180 / M_PI;
+  };
+  LocalBaParams grav;
+  grav.gravity_sigma = 0.002;
+  est = noisy;
+  for (int pass = 0; pass < 4; pass++) res = local_ba(clouds, est, 2, truth, grav);
+  worst_t = worst_r = 0;
+  for (int i = 2; i < n; i++) {
+    error(truth[i], est[i], t, r);
+    worst_t = std::max(worst_t, t);
+    worst_r = std::max(worst_r, r);
+  }
+  CHECK(res.optimized && worst_t < 0.005 && worst_r < 0.1 && std::fabs(res.mean_gain_ratio - 1) < 0.2,
+        "local BA with gravity prior: worst %.4f m %.4f deg, gain ratio %.3f", worst_t, worst_r, res.mean_gain_ratio);
+  grav.gravity_sigma = 1e-7;
+  est = noisy;
+  res = local_ba(clouds, est, 2, noisy, grav);
+  double worst_tilt = 0, noisy_tilt = 0;
+  for (int i = 2; i < n; i++) {
+    worst_tilt = std::max(worst_tilt, tilt_deg(noisy[i], est[i]));
+    noisy_tilt = std::max(noisy_tilt, tilt_deg(noisy[i], truth[i]));
+  }
+  CHECK(worst_tilt < 0.01 && noisy_tilt > 0.1, "a strong gravity prior holds roll and pitch (moved %.4f deg, "
+        "noisy input is %.3f deg off)", worst_tilt, noisy_tilt);
+
+  // 3b. voxel grid fixed in the world frame, also when shifted: same result as test 1.
+  for (double offset : {0.0, 0.37}) {
+    LocalBaParams wg;
+    wg.world_grid = true;
+    wg.grid_offset = offset;
+    est = noisy;
+    for (int pass = 0; pass < 4; pass++) res = local_ba(clouds, est, 2, PoseVec(), wg);
+    worst_t = worst_r = 0;
+    for (int i = 2; i < n; i++) {
+      error(truth[i], est[i], t, r);
+      worst_t = std::max(worst_t, t);
+      worst_r = std::max(worst_r, r);
+    }
+    CHECK(res.optimized && worst_t < 0.005 && worst_r < 0.1, "world voxel grid, offset %.2f m: worst %.4f m %.4f deg",
+          offset, worst_t, worst_r);
+  }
+
   // 4. too few planes: no exit(), poses untouched.
   std::vector<Cloud::ConstPtr> sparse;
   for (int i = 0; i < n; i++) sparse.push_back(room_scan(truth[i], 40, 0.01));

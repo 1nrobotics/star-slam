@@ -91,7 +91,11 @@ def main():
 
         t_play = time.time()
         topics = ["/livox/lidar", "/livox/imu"] if args.bag else RECORD_TOPICS
-        subprocess.run(["rosbag", "play", "--quiet", "-r", str(args.rate), src, "--topics"] + topics, check=True)
+        # Replay: wait after advertising, or the back end misses the first one or two messages,
+        # which shifts every keyframe boundary and makes two replays of one bag differ.
+        delay = [] if args.bag else ["-d", "2"]
+        subprocess.run(["rosbag", "play", "--quiet", "-r", str(args.rate)] + delay + [src, "--topics"] + topics,
+                       check=True)
         t_played = time.time()
         while time.time() - count["last"] < args.idle and back.poll() is None:
             time.sleep(0.5)

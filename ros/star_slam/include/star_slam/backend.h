@@ -33,6 +33,7 @@ struct BackendParams {
   int window = 10;                     // keyframes in the local-mapping window (the oldest is fixed)
   int fixed_neighbors = 10;            // older keyframes near the newest one, added as fixed
   double neighbor_radius = 10.0;       // [m]
+  int fixed_preceding = 0;             // keyframes just before the window, added as fixed
   bool enable_local_ba = true;
   bool enable_loop = true;
   LocalBaParams ba;

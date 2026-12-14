@@ -14,6 +14,15 @@ struct LocalBaParams {
   // directions that the planes of a window do not constrain.
   double odom_sigma_rot = 0;      // [rad] per keyframe step
   double odom_sigma_trans = 0;    // [m]
+  // Absolute roll/pitch prior on every free pose (0 = off): the direction of the world z axis
+  // seen from the body must match the odometry's. A LiDAR-inertial odometry observes gravity,
+  // so its roll and pitch do not drift; a LiDAR-only BA has nothing that holds them.
+  double gravity_sigma = 0;       // [rad]
+  // Voxel grid: false = in the frame of the first pose of the call (as BALM2's benchmark does),
+  // so every window cuts the scene differently; true = fixed in the world frame, so consecutive
+  // windows see the same voxels. grid_offset shifts the world grid (diagnosis only).
+  bool world_grid = false;
+  double grid_offset = 0;         // [m] along x, y and z
 };
 
 struct LocalBaResult {
@@ -32,7 +41,8 @@ struct LocalBaResult {
 
 // clouds[i] is in the body frame of poses[i]. The first n_fixed (>= 1) poses are held fixed;
 // the others are refined in place. `odom` holds the odometry poses of the same keyframes; the
-// prior ties each free pose i to pose i - 1 by their relative odometry pose.
+// prior ties each free pose i to pose i - 1 by their relative odometry pose, and the gravity
+// prior ties its roll and pitch to the odometry's (poses and odom share the gravity-aligned z).
 // Not reentrant (BALM2 keeps its configuration in globals).
 LocalBaResult local_ba(const std::vector<Cloud::ConstPtr> &clouds, PoseVec &poses, int n_fixed,
                        const PoseVec &odom, const LocalBaParams &params);

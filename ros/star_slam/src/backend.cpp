@@ -141,7 +141,11 @@ void Backend::process(int k) {
       std::sort(near.begin(), near.end());
       if ((int)near.size() > prm_.fixed_neighbors) near.resize(prm_.fixed_neighbors);
       for (const auto &dj : near) ids.push_back(dj.second);
+      // The keyframes just before the window: memory along the path, without the old passes
+      // through the same place that the nearest-keyframe rule brings in.
+      for (int j = std::max(0, first - prm_.fixed_preceding); j < first; j++) ids.push_back(j);
       std::sort(ids.begin(), ids.end());
+      ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
       tm.fixed = ids.size() + 1;
       for (int i = first; i <= k; i++) ids.push_back(i);
       for (int i : ids) {

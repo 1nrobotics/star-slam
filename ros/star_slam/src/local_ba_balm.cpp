@@ -34,13 +34,28 @@ struct OdomPrior {
   double w_rot = 0, w_pos = 0;
   vector<Eigen::Matrix3d> Rz;  // index b
   vector<Eigen::Vector3d> pz;
-  bool on() const { return w_rot > 0; }
+  // Gravity prior: sum over free poses of w_g |R' z0 - gz|^2, z0 = world z axis in the working
+  // frame, gz = world z axis in the body frame according to the odometry.
+  double w_g = 0;
+  Eigen::Vector3d z0 = Eigen::Vector3d::UnitZ();
+  vector<Eigen::Vector3d> gz;
+  bool on() const { return w_rot > 0 || w_g > 0; }
 
   // Returns the cost; adds Hessian and gradient (of the cost, not half of it) when H != nullptr.
   double eval(const vector<IMUST> &x, Eigen::MatrixXd *H, Eigen::VectorXd *g) const {
     double cost = 0;
     if (!on()) return cost;
-    for (int b = n_fixed; b < (int)x.size(); b++) {
+    for (int b = n_fixed; w_g > 0 && b < (int)x.size(); b++) {
+      const Eigen::Vector3d zb = x[b].R.transpose() * z0;
+      const Eigen::Vector3d r = zb - gz[b];
+      cost += w_g * r.squaredNorm();
+      if (!H) continue;
+      const Eigen::Matrix3d J = skew(zb);  // d(R Exp(dtheta))' z0 = skew(R' z0) dtheta
+      const int ib = 6 * (b - n_fixed);
+      H->block<3, 3>(ib, ib) += 2 * w_g * J.transpose() * J;
+      g->segment<3>(ib) += 2 * w_g * J.transpose() * r;
+    }
+    for (int b = n_fixed; w_rot > 0 && b < (int)x.size(); b++) {
       const int a = b - 1;
       const Eigen::AngleAxisd aa(Eigen::Matrix3d(Rz[b].transpose() * x[a].R.transpose() * x[b].R));
       const Eigen::Vector3d r_rot = aa.angle() * aa.axis();
@@ -79,8 +94,12 @@ LocalBaResult local_ba(const std::vector<Cloud::ConstPtr> &clouds, PoseVec &pose
   const int n = poses.size();
   if (n_fixed < 1 || n - n_fixed < 1 || (int)clouds.size() != n) return res;
 
-  // Work in the frame of the first pose, as BALM2's benchmark does.
-  const Pose T0 = poses[0];
+  // Work in the frame of the first pose, as BALM2's benchmark does, or in the world frame.
+  Pose T0 = poses[0];
+  if (prm.world_grid) {
+    T0 = Pose::Identity();
+    T0.translation().setConstant(-prm.grid_offset);
+  }
   vector<IMUST> x(n);
   for (int i = 0; i < n; i++) {
     const Pose T = T0.inverse() * poses[i];
@@ -100,6 +119,12 @@ LocalBaResult local_ba(const std::vector<Cloud::ConstPtr> &clouds, PoseVec &pose
       prior.Rz[b] = Z.linear();
       prior.pz[b] = Z.translation();
     }
+  }
+  if (prm.gravity_sigma > 0 && (int)odom.size() == n) {
+    prior.w_g = 1 / (prm.gravity_sigma * prm.gravity_sigma);
+    prior.z0 = T0.linear().transpose() * Eigen::Vector3d::UnitZ();
+    prior.gz.resize(n);
+    for (int b = n_fixed; b < n; b++) prior.gz[b] = odom[b].linear().transpose() * Eigen::Vector3d::UnitZ();
   }
 
   win_size = n;  // must be set before any voxel is created and stay fixed until they are freed

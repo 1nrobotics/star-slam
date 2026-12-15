@@ -159,3 +159,29 @@ def test_map_frame_errors_use_the_map_transform_unchanged():
     late = map_frame.errors(traj, gt, calib, Rm, tm, after=gt.t[1] - 8.0)  # the stop at p1 begins 5 s before gt.t[1]
     assert late["skipped_before_relocalisation"] == ["p0"] and late["checkpoints"] == 3
     assert "p0" not in [r["id"] for r in late["points"]]
+
+
+def test_realtime_trajectory_enters_the_map_frame_after_the_loop_is_applied():
+    """The real-time poses are in the session's own frame until the correction of the first loop
+    reaches the odometry, some scans after the scan at which the loop was found."""
+    from scipy.spatial.transform import Rotation
+
+    from star.eval import map_frame
+
+    n = 200
+    t = 100.0 + 0.1 * np.arange(n)
+    rf = Rotation.from_rotvec(np.c_[np.zeros((n, 2)), np.linspace(0, 1.0, n)])
+    pf = np.c_[np.linspace(0, 20, n), np.sin(np.linspace(0, 3, n)), np.zeros(n)]
+    r0, t0 = Rotation.from_euler("z", 48, degrees=True), np.array([2.0, -1.0, 0.1])  # own frame -> map frame
+    own = slice(0, 57)  # until t = 105.6 the published pose is in the session's own frame
+    p, r = pf.copy(), rf.as_quat().copy()
+    p[own] = r0.inv().apply(pf[own] - t0)
+    r[own] = (r0.inv() * rf[own]).as_quat()
+    res = map_frame.in_map_frame_from((t, p, r), (t, pf, rf.as_quat()), t_edge=101.0)
+    assert res["time"] == pytest.approx(t[57])
+    assert res["after_first_edge_s"] == pytest.approx(4.7)
+    assert res["correction"]["rotation_deg"] == pytest.approx(48.0, abs=1e-6)
+    # Never corrected: no time.
+    never = (t, r0.inv().apply(pf - t0), (r0.inv() * rf).as_quat())
+    assert map_frame.in_map_frame_from(never, (t, pf, rf.as_quat()), t_edge=101.0) is None
+

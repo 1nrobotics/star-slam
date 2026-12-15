@@ -173,7 +173,7 @@ def cmd_eval(args):
 
 def _eval_map_frame(d, exclude):
     """Runs started with --map: errors in the frame of the map (alignment M). The real-time
-    trajectory is in that frame only after the first loop to the map."""
+    trajectory is in that frame only once the first loop to the map has reached the odometry."""
     from .eval import map_frame
 
     reloc = json.loads((d / "run_info.json").read_text())["export"]["prior_map"]
@@ -181,11 +181,18 @@ def _eval_map_frame(d, exclude):
         print(f"{d.name}: no loop to the prior map, so its poses are not in the map frame; "
               "no map-frame evaluation\n")
         return
+    from .export import read_tum
+    rt = map_frame.in_map_frame_from(read_tum(d / "traj_imu.tum"), read_tum(d / "traj_final.tum"),
+                                     reloc["first_edge_time"])
+    if rt is None:
+        print(f"{d.name}: the real-time trajectory never came into the map frame; only the final one is evaluated\n")
     for ex in [()] + ([exclude] if exclude else []):
         tag = "_without_" + "_".join(ex) if ex else ""
-        for traj, out, after in (("traj_final.tum", "eval_map_final", None),
-                                 ("traj_imu.tum", "eval_map", reloc["first_edge_time"])):
-            res = map_frame.evaluate_run(d, traj, out + tag, after=after, map_exclude=ex)
+        res = map_frame.evaluate_run(d, "traj_final.tum", "eval_map_final" + tag, map_exclude=ex)
+        print(map_frame.format_summary(res) + "\n")
+        if rt is not None:
+            res = map_frame.evaluate_run(d, "traj_imu.tum", "eval_map" + tag, after=rt["time"], map_exclude=ex,
+                                         realtime=rt)
             print(map_frame.format_summary(res) + "\n")
 
 

@@ -177,7 +177,8 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 | 实时位姿的时间戳是发布时刻，不是扫描时刻 | 接口节点已经把 TF 转成 `/star_slam/odometry`，但时间戳只能照搬；离线时靠事后对时间戳才得到干净的实时轨迹，在线做不到 | 给上游打一个小补丁带出扫描时刻（要改上游，需要你同意） |
 | 最终位姿只在结束时写文件 | 在线运行时拿不到优化后的轨迹 | 同上 |
 | 不输出单帧耗时 | 性能只有 CPU 和内存 | 同上，或者从 TF 发布间隔估计 |
-| 起步时在运动就可能反复初始化 | stadtgarten_seq2 开头 17 s 没有位姿 | 先查原因（是运动太剧烈还是参数），不要直接调参 |
+| 约束弱的地方反复初始化、中途重置、不闭环 | stadtgarten_seq2 开头 17 s 没有位姿；stadtgarten 两条序列都没有闭上过环。原因是三处写死或配置的「平面法向散布」门槛（15、14、9），不是起步时在运动（[voxel_slam_issues.md](voxel_slam_issues.md)） | 要不要动门槛需要你决定（该文档第 7 节）；默认不动 |
+| 没有「只定位」模式 | 读入旧地图后仍是完整 SLAM，旧地图的位姿也会被优化（[map_reuse.md](map_reuse.md)） | 真要固定地图只定位，得自己写或换算法 |
 | 内存约 2 GB，随时长增长 | 长时间运行要评估 | 需要更长的序列来测 |
 | 上游 `package.xml` 的许可证写的是 TODO | 仓库根目录的 LICENSE 是 GPL-2.0，以它为准 | — |
 
@@ -186,8 +187,8 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 按顺序，每一步都能单独评测：
 
 0. **真机实验**：说明写好了（[real_robot.md](real_robot.md)），只用 bag 排演过，没有接过传感器。
-1. **地图复用**：用一条序列建图并保存，再用同一场景的另一条序列在这张图里定位（每个场景都有 seq1 和 seq2）。这是「完整定位系统」里唯一没验证的一项。
-2. **另外两条序列**：construction_seq1、stadtgarten_seq1，并把每个设置跑满 3 次。
+1. **地图复用**：做了（`star run slam --map`，[map_reuse.md](map_reuse.md)，结果在 [results/comparison.md](results/comparison.md)）。Voxel-SLAM 只有多会话建图，没有只定位。
+2. **另外两条序列**：construction_seq1、stadtgarten_seq1 各跑了（[results/comparison.md](results/comparison.md)）；每个设置跑满 3 次还没做。
 3. **lightning-lm 对标**：单独的 ROS2 镜像，用同一套评测。
-4. **stadtgarten_seq2 初始化问题**的原因。
+4. **stadtgarten_seq2 初始化问题**的原因：查了（[voxel_slam_issues.md](voxel_slam_issues.md)）。剩下的是要不要动门槛。
 5. R2 已经做了（第 7a 节）：没有达到 Voxel-SLAM 的水平，也没有超过 FAST-LIO2。要不要继续，取决于是否接受改 FAST-LIO2（路线 R3，双向耦合），或者查清局部 BA 变差的原因。

@@ -7,7 +7,7 @@ description: 在 RTK-SLAM 数据集的一条序列（或 smoke 片段）上跑�
 
 所有命令在仓库根目录、已激活 `.venv` 的环境下运行。数据和结果在 `$STAR_DATA_ROOT`（默认 `~/star_data`）。
 
-序列名：`construction_seq2`、`stadtgarten_seq2`（两条验收序列），`smoke`（145 s 片段，561 MB，日常检查用）。
+序列名：`construction_seq2`、`stadtgarten_seq2`（两条验收序列），`smoke`（145 s 片段，561 MB，日常检查用）。另外两条 `construction_seq1`、`stadtgarten_seq1` 只在全面对比和地图复用实验里用（[docs/results/comparison.md](../../docs/results/comparison.md)）。
 
 ## 1. 构建镜像
 
@@ -46,6 +46,12 @@ Voxel-SLAM 的完成标志：`traj_imu.tum`（实时）、`traj_final.tum`（最
 
 `slam` / `lio` 的完成标志：`traj_imu.tum`（`slam` 还有 `traj_final.tum`）和 `meta.json`；`run_info.json` 里 `launch_exit` 为 0，`slam` 的 `state_file_written` 为 true。帧数和上面两个基线相同（`lio` smoke：1424 / 1428），日志在 `star_slam.log`。命令结束时会打印每条轨迹的位姿数、路径长度、首尾距离和最大单步位移。
 
+`slam` / `lio` 的其它选项：
+
+- `--start <秒>`：从 bag 的第几秒开始播。用来查初始化的问题（[docs/voxel_slam_issues.md](../../docs/voxel_slam_issues.md)）；验收结果一律从头播。
+- `--map <以前的 slam 运行>`（只有 `slam`）：读入那次运行保存的地图，在里面找回环（[docs/map_reuse.md](../../docs/map_reuse.md)）。结束时打印 `prior map: …`；写着 `NOT relocalised` 时这次运行和地图没有接上，轨迹在自己的坐标系里。内存要够：实测 construction 的两条序列一起 4.5 GB，stadtgarten 的两条一起 10–11 GB。实时轨迹可能在序列中途才进入地图坐标系，这时 `eval/` 里整条实时轨迹的对齐 B 没有意义、和官方脚本的交叉验证会不一致，看 `eval_map/`。
+- `slam` 结束时如果打印 `WARNING: Voxel-SLAM reset after initialising; sessions [...]`：初始化成功以后又重置过，轨迹只有最后一个会话的，前面一段没有位姿。评测时看「检查点 n/总数」有没有少。
+
 自己录的 bag 用 `star run slam|lio --bag <文件>`：没有检查点，不能做第 4 步，只能看上面打印的统计。接实时传感器用 `star live slam|lio`，步骤和排演方法见 [docs/real_robot.md](../../docs/real_robot.md)。
 
 star_slam 的完成标志：`traj_imu.tum`、`traj_fast_lio.tum`、`traj_final.tum` 和 `star_slam/keyframes.txt`；`run_info.json` 里 `star_slam_odometry_received` 等于 `odometry_received`。比较后端有没有用时，拿同一次运行的 `eval_fast_lio` 和 `eval_final` 比，不要和另一次 FAST-LIO2 运行比。只想重跑后端时用 `star run star_slam --replay <带 record.bag 的 run>`（原运行要加 `--keep-record`）。回放的输入相同，结果就完全相同；比较两次回放前先确认两边的 `star_slam_odometry_received` 相等（少收一条，关键帧就整体错开一帧，局部 BA 的结果会差约 0.005 m）。
@@ -78,9 +84,13 @@ PY
 
 任何一项不满足都要停下来查原因并报告，不要改阈值。
 
+带 `--map` 的运行，`star eval` 还会写 `eval_map_final/`（最终轨迹）和 `eval_map/`（实时轨迹）：**对齐 M**，用地图那次运行的检查点定「地图坐标系 → ENU」，不对这次运行做拟合。这个数没有官方脚本可以交叉验证。实时轨迹只算位姿进入地图坐标系之后的检查点，输出里的 `skipped` 列出被跳过的。没接上时不写这两个目录。
+
+construction_seq1 的检查点 MS0004 真值时间戳比设备停稳早 2.7 s，按规程算它一个点就有 0.7 m 的误差。`star eval` 不做特殊处理；要看它的影响用 `python -m star.eval.sensitivity <run_id>`（只打印，不写文件），地图是 construction_seq1 时再加 `star eval <run_id> --map-exclude MS0004`。报告这条序列时两种数都写。
+
 ## 5. 与基线比较
 
-基线数字在 [docs/results/phase1.md](../../docs/results/phase1.md)、[voxel_slam.md](../../docs/results/voxel_slam.md)、[star_slam.md](../../docs/results/star_slam.md) 和 [modes.md](../../docs/results/modes.md)（两种模式与基线的对照）。空闲机器上 FAST-LIO2 重复 5 次的范围是 0.044–0.046 m（construction_seq2）和 0.218–0.219 m（stadtgarten_seq2），小于约 0.5 cm 的差别不能当作真实差别。与基线有差别时，至少再跑一次再下结论，并报告每一次的数字。
+基线数字在 [docs/results/phase1.md](../../docs/results/phase1.md)、[voxel_slam.md](../../docs/results/voxel_slam.md)、[star_slam.md](../../docs/results/star_slam.md)、[modes.md](../../docs/results/modes.md)（两种模式与基线的对照）和 [comparison.md](../../docs/results/comparison.md)（四条序列上各模式的对照、地图复用）。Voxel-SLAM 不带地图时，在不丢消息、机器不过载的情况下每次结果相同；带 `--map` 时每次不同，空闲机器上也是（construction_seq2 在 seq1 的地图里 4 次：实时 0.099–0.141 m，最终轨迹在地图坐标系里 0.065–0.109 m），至少跑 2 次并报告范围；空闲机器上 FAST-LIO2 重复 5 次的范围是 0.044–0.046 m（construction_seq2）和 0.218–0.219 m（stadtgarten_seq2），小于约 0.5 cm 的差别不能当作真实差别。与基线有差别时，至少再跑一次再下结论，并报告每一次的数字。
 
 ## 6. 记录
 

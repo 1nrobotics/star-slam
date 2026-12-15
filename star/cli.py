@@ -103,7 +103,7 @@ def _print_trajectories(info):
     if m:
         print(f"prior map: {m['candidates']} loop candidates, {m['above_threshold']} above the threshold, "
               f"{m['icp_passed']} passed ICP; " +
-              (f"relocalised {m['first_edge_after_s']:.1f} s after the first pose" if m["relocalised"]
+              (f"first loop to the map at the scan {m['first_edge_after_s']:.1f} s after the first pose" if m["relocalised"]
                else "NOT relocalised: the trajectories are in this session's own frame"))
 
 

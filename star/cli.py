@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -153,6 +154,8 @@ def cmd_eval(args):
                 sf = evaluate_run(d, cross_check=not args.no_cross_check, traj=f"traj_{name}.tum",
                                   out_name=f"eval_{name}")
                 print(format_summary(sf) + "\n")
+        if json.loads((d / "meta.json").read_text()).get("prior_map"):
+            _eval_map_frame(d, tuple(args.map_exclude))
         cc = s.get("cross_check")
         if cc is not None and not (cc["se3_agrees"] and cc["n_match"]):
             failures.append(f"{d.name}: cross-check with the official script failed")
@@ -166,6 +169,24 @@ def cmd_eval(args):
                     failures.append(f"{d.name}: {name} RMSE {r:.3f} > {args.max_rmse}")
     if failures:
         sys.exit("\n".join(failures))
+
+
+def _eval_map_frame(d, exclude):
+    """Runs started with --map: errors in the frame of the map (alignment M). The real-time
+    trajectory is in that frame only after the first loop to the map."""
+    from .eval import map_frame
+
+    reloc = json.loads((d / "run_info.json").read_text())["export"]["prior_map"]
+    if not reloc["relocalised"]:
+        print(f"{d.name}: no loop to the prior map, so its poses are not in the map frame; "
+              "no map-frame evaluation\n")
+        return
+    for ex in [()] + ([exclude] if exclude else []):
+        tag = "_without_" + "_".join(ex) if ex else ""
+        for traj, out, after in (("traj_final.tum", "eval_map_final", None),
+                                 ("traj_imu.tum", "eval_map", reloc["first_edge_time"])):
+            res = map_frame.evaluate_run(d, traj, out + tag, after=after, map_exclude=ex)
+            print(map_frame.format_summary(res) + "\n")
 
 
 def cmd_report(args):
@@ -260,6 +281,9 @@ def main(argv=None):
     e.add_argument("--no-cross-check", action="store_true")
     e.add_argument("--max-rmse", type=float, help="fail if any alignment's RMSE 3D exceeds this [m]")
     e.add_argument("--require-all", action="store_true", help="fail if a checkpoint is unmatched")
+    e.add_argument("--map-exclude", nargs="*", default=[], metavar="ID",
+                   help="runs started with --map: also leave these checkpoints of the map run out of the "
+                        "map's alignment (written to eval_map*_without_<ids>)")
     e.set_defaults(func=cmd_eval)
 
     rp = sub.add_parser("report", help="Markdown table of evaluated runs")

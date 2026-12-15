@@ -124,3 +124,38 @@ def test_utm_to_enu_is_ground_distance():
 def test_constant_geoid():
     lat, lon, h = geo.utm_to_geodetic([512672.0], [5403255.0], [250.0], geoid=48.22)
     assert h[0] == pytest.approx(298.22)
+
+
+def test_map_frame_errors_use_the_map_transform_unchanged():
+    """A second session expressed in the map frame, but shifted by 0.3 m: alignment M shows
+    the shift, a fit to the session's own checkpoints (alignment B) hides it."""
+    from star.eval import map_frame
+
+    calib = C.Calib(np.zeros(3), np.zeros(3))
+    R, tt = random_se3()  # map frame = R^T (ENU - t)
+    ident = lambda n: np.tile([0, 0, 0, 1.0], (n, 1))
+
+    def session(stops, shift=np.zeros(3)):
+        t, enu = walk_with_stops(stops, jitter=0.0)
+        gt_t = np.array([(a + b) / 2 for a, b in C.stationary_segments(t, enu)])
+        gt = C.GroundTruth([f"p{i}" for i in range(len(stops))], ["outdoor"] * len(stops), gt_t, stops.copy())
+        return (t, (enu + shift - tt) @ R, ident(len(t))), gt
+
+    map_traj, map_gt = session(np.array([[0, 0, 0], [25, 3, 0], [30, 30, 1], [0, 20, 0.5]], float))
+    Rm, tm, st = map_frame.fit(map_traj, map_gt, calib)
+    np.testing.assert_allclose(Rm, R, atol=1e-8)
+    assert st["n"] == 4 and st["rmse_3d"] < 1e-6
+    assert map_frame.fit(map_traj, map_gt, calib, exclude=("p3",))[2]["n"] == 3
+
+    shift = np.array([0.3, 0.0, 0.0])
+    traj, gt = session(np.array([[5, 5, 0], [20, 10, 0], [10, 25, 1], [28, 28, 0]], float), shift)
+    res = map_frame.errors(traj, gt, calib, Rm, tm)
+    assert res["checkpoints"] == 4
+    assert res["stats"]["all"]["rmse_3d"] == pytest.approx(0.3, abs=1e-6)
+    assert res["own_fit"]["all"]["rmse_3d"] < 1e-6
+    assert res["map_vs_own_fit"]["offset_at_centroid_m"] == pytest.approx(0.3, abs=1e-6)
+    assert res["map_vs_own_fit"]["rotation_deg"] < 1e-4
+    # Real-time trajectory: checkpoints before the relocalisation are left out.
+    late = map_frame.errors(traj, gt, calib, Rm, tm, after=gt.t[1] - 8.0)  # the stop at p1 begins 5 s before gt.t[1]
+    assert late["skipped_before_relocalisation"] == ["p0"] and late["checkpoints"] == 3
+    assert "p0" not in [r["id"] for r in late["points"]]

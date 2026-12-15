@@ -185,3 +185,30 @@ def test_realtime_trajectory_enters_the_map_frame_after_the_loop_is_applied():
     never = (t, r0.inv().apply(pf - t0), (r0.inv() * rf).as_quat())
     assert map_frame.in_map_frame_from(never, (t, pf, rf.as_quat()), t_edge=101.0) is None
 
+
+
+def test_sensitivity_to_one_checkpoint_with_an_early_time_stamp():
+    """A checkpoint stamped while the device is still walking towards it (more than max_gap
+    before it rests) gets the nearest pose under the protocol; the diagnostic shows what the
+    result is without it and with the rest that follows."""
+    from star.eval import sensitivity
+
+    stops = np.array([[0, 0, 0], [25, 3, 0], [30, 30, 1], [0, 20, 0.5], [10, 10, 0]], float)
+    t, p = walk_with_stops(stops, jitter=0.0)
+    segs = C.stationary_segments(t, p)
+    gt_t = np.array([(a + b) / 2 for a, b in segs])
+    gt_t[2] = segs[2][0] - 3.0  # 3 s before the device comes to rest at p2: 3.6 m away
+    gt = C.GroundTruth([f"p{i}" for i in range(5)], ["outdoor"] * 5, gt_t, stops.copy())
+    traj = (t, p, np.tile([0, 0, 0, 1.0], (len(t), 1)))
+    s = sensitivity.treatments(traj, gt, C.Calib(np.zeros(3), np.zeros(3)), "p2")
+    assert s["n"] == 5 and s["protocol"]["point"] > 1.0 and s["protocol"]["rmse_3d"] > 0.5
+    assert s["without"]["rmse_3d"] < 1e-6
+    assert s["next_rest"]["rmse_3d"] < 1e-6 and s["next_rest"]["starts_after_s"] == pytest.approx(3.0, abs=0.01)
+    assert sensitivity.treatments(traj, gt, C.Calib(np.zeros(3), np.zeros(3)), "nope") is None
+
+    summary = {"points": [{"id": "a", "err_map": [0.3, 0.0, 0.0]}, {"id": "b", "err_map": [0.0, 0.0, 1.2]},
+                          {"id": "c", "err_map": [0.0, 0.4, 0.0]}]}
+    m = sensitivity.map_frame_without(summary, "b")
+    assert m["all"]["n"] == 3 and m["without"]["n"] == 2
+    assert m["without"]["rmse_3d"] == pytest.approx(np.sqrt((0.09 + 0.16) / 2))
+    assert m["without"]["max_3d"] == pytest.approx(0.4) and m["all"]["max_3d"] == pytest.approx(1.2)

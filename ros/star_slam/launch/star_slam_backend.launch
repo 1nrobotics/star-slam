@@ -1,0 +1,14 @@
+<launch>
+  <!-- Experimental (route R2, docs/results/star_slam.md): FAST-LIO2 (unmodified) + the star_slam
+       back end. Not one of the two modes; those are in star_slam.launch.
+       The offline runner (docker/ros/run_star_slam.py) starts the same two nodes with the same
+       parameter files. -->
+  <arg name="fast_lio_config"/>
+  <arg name="star_slam_config"/>
+  <arg name="out_dir" default="/tmp"/>
+  <rosparam command="load" file="$(arg fast_lio_config)"/>
+  <rosparam command="load" file="$(arg star_slam_config)"/>
+  <param name="star_slam/out_dir" value="$(arg out_dir)"/>
+  <node pkg="fast_lio" type="fastlio_mapping" name="laserMapping" output="screen"/>
+  <node pkg="star_slam" type="star_slam_node" name="star_slam" output="screen"/>
+</launch>

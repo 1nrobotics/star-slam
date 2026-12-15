@@ -1,13 +1,37 @@
 <launch>
-  <!-- star_slam: FAST-LIO2 (tracking, unmodified) + the star_slam back end.
-       The offline runner (docker/ros/run_star_slam.py) starts the same two nodes with the same
-       parameter files. -->
-  <arg name="fast_lio_config"/>
-  <arg name="star_slam_config"/>
-  <arg name="out_dir" default="/tmp"/>
-  <rosparam command="load" file="$(arg fast_lio_config)"/>
-  <rosparam command="load" file="$(arg star_slam_config)"/>
-  <param name="star_slam/out_dir" value="$(arg out_dir)"/>
-  <node pkg="fast_lio" type="fastlio_mapping" name="laserMapping" output="screen"/>
-  <node pkg="star_slam" type="star_slam_node" name="star_slam" output="screen"/>
+  <!-- star_slam: the one entry point, offline and on a robot.
+         mode:=slam  Voxel-SLAM (odometry, local BA, loop closure, global BA), unmodified
+         mode:=lio   FAST-LIO2 (odometry only), unmodified
+       Both give the same outputs through star_slam_interface (docs/modes.md):
+         /star_slam/odometry, /star_slam/cloud_registered, /star_slam/status,
+         TF world_frame -> body_frame, service /star_slam/finish.
+       config: the parameter file of the selected mode (configs/<dataset>/voxel_slam_*.yaml
+       or fast_lio_*.yaml). Both upstreams read their parameters from the global namespace. -->
+  <arg name="mode"/>
+  <arg name="config"/>
+  <arg name="world_frame" default="world"/>
+  <arg name="body_frame" default="imu"/>
+  <arg name="publish_tf" default="true"/>
+  <!-- true when the input is a bag played with the bag clock (rosbag play, option clock) -->
+  <arg name="sim_time" default="false"/>
+
+  <param name="use_sim_time" value="true" if="$(arg sim_time)"/>
+  <rosparam command="load" file="$(arg config)"/>
+
+  <group if="$(eval mode == 'slam')">
+    <!-- as upstream's vxlm_mid360.launch: the node ends the session when this becomes true -->
+    <param name="finish" value="false"/>
+    <node pkg="voxel_slam" type="voxelslam" name="voxelslam" output="screen" required="true"/>
+  </group>
+  <group if="$(eval mode == 'lio')">
+    <node pkg="fast_lio" type="fastlio_mapping" name="laserMapping" output="screen" required="true"/>
+  </group>
+
+  <!-- exits with an error for any other mode, which stops the launch -->
+  <node pkg="star_slam" type="star_slam_interface" name="star_slam" output="screen" required="true">
+    <param name="mode" value="$(arg mode)"/>
+    <param name="world_frame" value="$(arg world_frame)"/>
+    <param name="body_frame" value="$(arg body_frame)"/>
+    <param name="publish_tf" value="$(arg publish_tf)"/>
+  </node>
 </launch>

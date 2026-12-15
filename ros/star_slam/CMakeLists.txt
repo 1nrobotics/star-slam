@@ -7,7 +7,8 @@ endif()
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(catkin REQUIRED COMPONENTS roscpp nav_msgs sensor_msgs std_srvs message_filters pcl_conversions)
+find_package(catkin REQUIRED COMPONENTS roscpp nav_msgs sensor_msgs std_msgs std_srvs geometry_msgs tf2_msgs tf2_ros
+             message_filters pcl_conversions)
 find_package(Eigen3 REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common io filters kdtree registration)
 find_package(GTSAM REQUIRED)
@@ -34,10 +35,14 @@ target_link_libraries(star_slam_backend star_slam_local_ba ${catkin_LIBRARIES} $
 add_executable(star_slam_node src/star_slam_node.cpp)
 target_link_libraries(star_slam_node star_slam_backend)
 
+# The interface of the two modes (launch/star_slam.launch). Uses neither BALM nor the back end.
+add_executable(star_slam_interface src/star_slam_interface.cpp)
+target_link_libraries(star_slam_interface ${catkin_LIBRARIES})
+
 # Synthetic-data checks of the back-end modules; run when the image is built.
 add_executable(star_slam_selftest test/selftest.cpp)
 target_link_libraries(star_slam_selftest star_slam_backend)
 
-install(TARGETS star_slam_node star_slam_selftest
+install(TARGETS star_slam_node star_slam_interface star_slam_selftest
         RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(DIRECTORY launch DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})

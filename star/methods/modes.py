@@ -1,0 +1,121 @@
+"""The two modes of star_slam: slam (Voxel-SLAM) and lio (FAST-LIO2).
+
+Both are started in the container by launch/star_slam.launch, the same file a robot uses, and
+are observed only through the interface topics (docs/modes.md). `run` replays a bag; `live`
+takes the sensors from the ROS network of the host.
+
+Trajectories in the run directory (IMU pose):
+  traj_imu.tum    real time: what /star_slam/odometry published for each scan
+  traj_final.tum  slam only: all poses after Voxel-SLAM's final global optimisation
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+from pathlib import Path
+
+from .. import export
+from ..paths import REPO_ROOT
+from . import fast_lio, voxel_slam
+from .fast_lio import git_rev
+
+MODES = {
+    "slam": {"config": voxel_slam.DEFAULT_CONFIG, "config_name": "voxel_slam_config.yaml",
+             "upstream": "Voxel-SLAM", "commit_key": "voxel_slam_commit"},
+    "lio": {"config": fast_lio.DEFAULT_CONFIG, "config_name": "fast_lio_config.yaml",
+            "upstream": "FAST_LIO", "commit_key": "fast_lio_commit"},
+}
+
+
+def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict) -> list[str]:
+    """Copy the config, write meta.json, return the common part of the docker command."""
+    m = MODES[mode]
+    config = (config or m["config"]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(config, out / m["config_name"])
+    image_id = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", image],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    meta = {"method": mode, "launch": "star_slam/launch/star_slam.launch", "config": str(config),
+            "image": image, "image_id": image_id,
+            m["commit_key"]: git_rev(REPO_ROOT / "third_party" / m["upstream"]),
+            "star_commit": git_rev(REPO_ROOT), **meta}
+    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+    cmd = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+           "-e", "HOME=/tmp", "-e", "ROS_HOME=/out/.ros",
+           "-v", f"{out}:/out", "-v", f"{out / m['config_name']}:/config.yaml:ro",
+           "-v", f"{REPO_ROOT / 'docker' / 'ros'}:/star_ros:ro"]
+    if mode == "lio":  # the entrypoint then points FAST-LIO2's Log/ directory at the run directory
+        cmd += ["-e", "STAR_OUT=/out"]
+    return cmd
+
+
+def _export(mode: str, out: Path, snap: bool) -> dict:
+    if mode == "slam":
+        if not (out / "voxel_slam" / "session" / "alidarState.txt").exists():
+            # No final poses (never initialised, or the final optimisation was skipped).
+            t, p, q = export.read_odometry(out / "record.bag", "/star_slam/odometry")
+            export.write_tum(out / "traj_imu.tum", t, p, q)
+            return {"poses_final": 0, "poses_realtime": len(t), "realtime_stamps": "publication"}
+        return export.export_voxel_slam(out, odom_topic="/star_slam/odometry", snap=snap,
+                                        log_name="star_slam.log")
+    return export.export_lio(out)
+
+
+def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
+    info = json.loads((out / "run_info.json").read_text())
+    print("exporting trajectories and map ...")
+    info["export"] = _export(mode, out, snap)
+    info["trajectory"] = {f.stem: export.traj_stats(f) for f in sorted(out.glob("traj_*.tum"))}
+    (out / "run_info.json").write_text(json.dumps(info, indent=2))
+    if not keep_record:
+        (out / "record.bag").unlink()
+    return info
+
+
+def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None, rate: float = 1.0,
+        keep_record: bool = False, meta: dict | None = None, record_cloud: bool | None = None) -> dict:
+    """Replay `bag` through the mode. The world-frame scans are recorded (for map.pcd) in lio
+    mode unless `record_cloud` says otherwise; slam mode takes its map from Voxel-SLAM's files."""
+    bag, out = bag.resolve(), out.resolve()
+    cmd = _prepare(mode, out, image, config, {"bag": str(bag), "rate": rate, **(meta or {})})
+    cmd += ["-v", f"{bag.parent}:/data:ro", image, "python3", "/star_ros/run_mode.py", "--mode", mode,
+            "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate)]
+    if (mode == "lio") if record_cloud is None else record_cloud:
+        cmd.append("--record-cloud")
+    subprocess.run(cmd, check=True)
+    return _finish(mode, out, keep_record, snap=True)
+
+
+def live(mode: str, out: Path, image: str, config: Path | None = None, record_raw: bool = False,
+         record_cloud: bool = False, meta: dict | None = None) -> dict:
+    """Run the mode on live sensor data until interrupted (Ctrl-C), then export.
+
+    The container shares the host's network, so the sensor drivers can run on the host, in
+    another container or on another machine; ROS_MASTER_URI / ROS_IP / ROS_HOSTNAME are passed
+    through. If no ROS master is reachable, one is started in the container.
+    """
+    out = out.resolve()
+    cmd = _prepare(mode, out, image, config, {"live": True, **(meta or {})})
+    cmd += ["--network", "host"]
+    for k in ("ROS_MASTER_URI", "ROS_IP", "ROS_HOSTNAME"):
+        if os.environ.get(k):
+            cmd += ["-e", f"{k}={os.environ[k]}"]
+    cmd += [image, "python3", "/star_ros/run_mode.py", "--mode", mode, "--live",
+            "--config", "/config.yaml", "--out", "/out"]
+    cmd += ["--record-raw"] * record_raw + ["--record-cloud"] * record_cloud
+    proc = subprocess.Popen(cmd)
+    # Ctrl-C reaches docker through the terminal's process group; a signal sent only to this
+    # process is passed on. Either way the container finishes by itself; wait for it.
+    forward = lambda *_: proc.send_signal(signal.SIGINT)
+    old = {s: signal.signal(s, h) for s, h in ((signal.SIGINT, lambda *_: None), (signal.SIGTERM, forward))}
+    try:
+        rc = proc.wait()
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
+    return _finish(mode, out, keep_record=True, snap=False)

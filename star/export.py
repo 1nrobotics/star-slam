@@ -86,20 +86,53 @@ class VoxelMap:
         return np.concatenate(self.pts) if self.pts else np.zeros((0, 4), np.float32)
 
 
-def export_run(record_bag: Path, out: Path, map_voxel: float = 0.1, frames: bool = True) -> dict:
-    out.mkdir(parents=True, exist_ok=True)
+def read_odometry(record_bag: Path, topic: str):
+    """Header stamps, positions and quaternions (xyzw) of a nav_msgs/Odometry topic."""
     odo_t, odo_p, odo_q = [], [], []
     with AnyReader([record_bag]) as r:
-        odo = [c for c in r.connections if c.topic == "/Odometry"]
+        odo = [c for c in r.connections if c.topic == topic]
+        if not odo:  # an empty list would select every topic
+            raise RuntimeError(f"no {topic} in {record_bag}")
         for c, _, raw in r.messages(connections=odo):
             m = r.deserialize(raw, c.msgtype)
             odo_t.append(m.header.stamp.sec + m.header.stamp.nanosec * 1e-9)
             pp, qq = m.pose.pose.position, m.pose.pose.orientation
             odo_p.append((pp.x, pp.y, pp.z))
             odo_q.append((qq.x, qq.y, qq.z, qq.w))
-    t, p, q = np.array(odo_t), np.array(odo_p), np.array(odo_q)
-    if len(t) == 0:
-        raise RuntimeError(f"no /Odometry in {record_bag}")
+    if not odo_t:
+        raise RuntimeError(f"no {topic} in {record_bag}")
+    return np.array(odo_t), np.array(odo_p), np.array(odo_q)
+
+
+def read_tf_poses(record_bag: Path, child: str):
+    """Stamps, translations and quaternions (xyzw) of the /tf transforms to frame `child`."""
+    ts, ps, qs = [], [], []
+    with AnyReader([record_bag]) as r:
+        tf = [c for c in r.connections if c.topic == "/tf"]
+        for c, _, raw in r.messages(connections=tf) if tf else ():
+            for tr in r.deserialize(raw, c.msgtype).transforms:
+                if tr.child_frame_id.strip("/") != child:
+                    continue
+                v, q = tr.transform.translation, tr.transform.rotation
+                ts.append(tr.header.stamp.sec + tr.header.stamp.nanosec * 1e-9)
+                ps.append((v.x, v.y, v.z))
+                qs.append((q.x, q.y, q.z, q.w))
+    return np.array(ts), np.array(ps).reshape(-1, 3), np.array(qs).reshape(-1, 4)
+
+
+def traj_stats(traj: Path) -> dict:
+    """Numbers that can be checked without ground truth (a walk that returns to its start)."""
+    t, p, _ = read_tum(traj)
+    step = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    return {"poses": int(len(t)), "duration_s": float(t[-1] - t[0]), "path_length_m": float(step.sum()),
+            "end_to_start_m": float(np.linalg.norm(p[-1] - p[0])),
+            "end_to_start_z_m": float(p[-1, 2] - p[0, 2]),
+            "max_step_m": float(step.max()) if len(step) else 0.0}
+
+
+def export_run(record_bag: Path, out: Path, map_voxel: float = 0.1, frames: bool = True) -> dict:
+    out.mkdir(parents=True, exist_ok=True)
+    t, p, q = read_odometry(record_bag, "/Odometry")
     write_tum(out / "traj_imu.tum", t, p, q)
     R = Rotation.from_quat(q).as_matrix()
 
@@ -112,7 +145,7 @@ def export_run(record_bag: Path, out: Path, map_voxel: float = 0.1, frames: bool
     ft, fp, fR = [], [], []
     with AnyReader([record_bag]) as r:
         cl = [c for c in r.connections if c.topic == "/cloud_registered_body"]
-        for c, _, raw in r.messages(connections=cl):
+        for c, _, raw in r.messages(connections=cl) if cl else ():
             m = r.deserialize(raw, c.msgtype)
             stamp = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
             i = int(np.argmin(np.abs(t - stamp)))
@@ -139,7 +172,9 @@ def snap_times(stamps: np.ndarray, ref: np.ndarray, tol: float = 0.05):
     return j, np.abs(ref[j] - stamps) < tol
 
 
-def export_voxel_slam(out: Path, map_voxel: float = 0.1, session: str = "session") -> dict:
+def export_voxel_slam(out: Path, map_voxel: float = 0.1, session: str = "session",
+                      odom_topic: str | None = None, snap: bool = True,
+                      log_name: str = "voxel_slam.log") -> dict:
     """Voxel-SLAM run -> traj_imu.tum (real-time), traj_final.tum (after global BA), map.pcd.
 
     Final: `alidarState.txt`, one line per scan: scan-end time, IMU position, quaternion xyzw, ...
@@ -149,29 +184,31 @@ def export_voxel_slam(out: Path, map_voxel: float = 0.1, session: str = "session
     the first final pose come from initialisation attempts that upstream then reset, in frames
     that no longer exist, and are dropped. Poses after the last final pose (the scans still in
     the sliding window at the end) keep their clock stamp.
+
+    `odom_topic`: read the real-time poses from this nav_msgs/Odometry topic of record.bag (the
+    interface's republication of the same TF, same stamps) instead of /tf.
+    `snap=False` (live runs, no bag clock): the publication stamps cannot be matched to scans;
+    traj_imu.tum then holds every published pose with its publication stamp, including those
+    from initialisation attempts.
     """
     sdir = out / "voxel_slam" / session
     st = np.loadtxt(sdir / "alidarState.txt", ndmin=2)
     ft, fp, fq = st[:, 0], st[:, 1:4], st[:, 4:8]
     write_tum(out / "traj_final.tum", ft, fp, fq)
 
-    ts, ps, qs = [], [], []
-    with AnyReader([out / "record.bag"]) as r:
-        for c, _, raw in r.messages(connections=[c for c in r.connections if c.topic == "/tf"]):
-            for tr in r.deserialize(raw, c.msgtype).transforms:
-                if tr.child_frame_id.strip("/") != "aft_mapped":
-                    continue
-                v, q = tr.transform.translation, tr.transform.rotation
-                ts.append(tr.header.stamp.sec + tr.header.stamp.nanosec * 1e-9)
-                ps.append((v.x, v.y, v.z))
-                qs.append((q.x, q.y, q.z, q.w))
-    ts, ps, qs = np.array(ts), np.array(ps), np.array(qs)
-    j, ok = snap_times(ts, ft)
-    offset = ts[ok] - ft[j[ok]]
-    tail = ~ok & (ts > ft[-1])
-    t_rt = np.where(ok, ft[j], ts)
-    keep = np.flatnonzero(ok | tail)
-    keep = keep[np.r_[True, np.diff(t_rt[keep]) > 0]]  # one pose per time stamp
+    if odom_topic:
+        ts, ps, qs = read_odometry(out / "record.bag", odom_topic)
+    else:
+        ts, ps, qs = read_tf_poses(out / "record.bag", "aft_mapped")
+    if snap:
+        j, ok = snap_times(ts, ft)
+        offset = ts[ok] - ft[j[ok]]
+        tail = ~ok & (ts > ft[-1])
+        t_rt = np.where(ok, ft[j], ts)
+        keep = np.flatnonzero(ok | tail)
+        keep = keep[np.r_[True, np.diff(t_rt[keep]) > 0]]  # one pose per time stamp
+    else:
+        ok, tail, offset, t_rt, keep = np.zeros(len(ts), bool), np.ones(len(ts), bool), ts[:0], ts, np.arange(len(ts))
     write_tum(out / "traj_imu.tum", t_rt[keep], ps[keep], qs[keep])
 
     vmap = VoxelMap(map_voxel)
@@ -188,10 +225,33 @@ def export_voxel_slam(out: Path, map_voxel: float = 0.1, session: str = "session
     pts = vmap.points()
     write_pcd(out / "map.pcd", pts)
 
-    log = out / "voxel_slam.log"
+    log = out / log_name
     resets = log.read_text(errors="ignore").count("]: Reset") if log.exists() else None
     pct = (lambda a: [float(x) for x in np.percentile(a, [1, 50, 99])]) if ok.any() else (lambda a: [])
-    return {"poses_final": len(ft), "poses_realtime": len(keep), "tf_received": len(ts),
+    return {"poses_final": len(ft), "poses_realtime": len(keep), "realtime_stamps": "scan end" if snap else "publication",
+            "tf_received": len(ts),
             "tf_matched_to_scan": int(ok.sum()), "tf_dropped_before_init": int((~ok & ~tail).sum()),
             "tf_stamp_minus_scan_end_s_p1_p50_p99": pct(offset),
             "resets_logged": resets, "frames": n_frames, "map_points": len(pts), "map_voxel": map_voxel}
+
+
+def export_lio(out: Path, map_voxel: float = 0.1, odom_topic: str = "/star_slam/odometry",
+               cloud_topic: str = "/star_slam/cloud_registered") -> dict:
+    """lio mode run (interface topics in record.bag) -> traj_imu.tum and, when the world-frame
+    scans were recorded, map.pcd."""
+    record_bag = out / "record.bag"
+    t, p, q = read_odometry(record_bag, odom_topic)
+    write_tum(out / "traj_imu.tum", t, p, q)
+    stats = {"poses": len(t), "clouds": 0}
+    vmap = VoxelMap(map_voxel)
+    with AnyReader([record_bag]) as r:
+        clouds = [c for c in r.connections if c.topic == cloud_topic]
+        for c, _, raw in r.messages(connections=clouds) if clouds else ():
+            a = pc2_fields(r.deserialize(raw, c.msgtype))
+            vmap.add(np.stack([a["x"], a["y"], a["z"], a["intensity"]], axis=1).astype(np.float32))
+            stats["clouds"] += 1
+    if stats["clouds"]:
+        pts = vmap.points()
+        write_pcd(out / "map.pcd", pts)
+        stats.update(map_points=len(pts), map_voxel=map_voxel)
+    return stats

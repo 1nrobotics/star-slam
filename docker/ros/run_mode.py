@@ -147,7 +147,10 @@ def main():
 
         t_start = time.time()
         if args.bag:
-            play = subprocess.Popen(["rosbag", "play", "--quiet", "-r", str(args.rate)]
+            # -d: wait after advertising each topic. With rosbag's default (0.2 s) the first
+            # ~50 ms of a bag that is not in the page cache did not arrive (4 of 5 trials), and
+            # on stadtgarten_seq2 that changes how Voxel-SLAM initialises (docs/results/modes.md).
+            play = subprocess.Popen(["rosbag", "play", "--quiet", "-d", "2.0", "-r", str(args.rate)]
                                     + (["--clock"] if sim_time else [])
                                     + [args.bag, "--topics"] + sensor_topics)
             procs.append(play)

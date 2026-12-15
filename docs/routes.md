@@ -82,7 +82,7 @@ Voxel-SLAM 换掉里程计，正是为了绕开这个限制。要让 FAST-LIO2 �
 ```
 ros/star_slam/            我们的系统（catkin 包，C++）           ← 新增，GPL-2.0（见下）
   src/                      后端：关键帧、局部建图、回环、全局优化
-  launch/star_slam.launch   一条命令启动 FAST-LIO2 + 后端
+  launch/star_slam_backend.launch   一条命令启动 FAST-LIO2 + 后端（当时叫 star_slam.launch）
   config/<传感器>.yaml
 star/                     命令行工具（Python，不依赖 ROS）       Apache-2.0
   methods/                  star_slam（主系统）；fast_lio、voxel_slam、lightning_lm（对标）

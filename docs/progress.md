@@ -61,3 +61,19 @@
   - 没有一种设置明确好于 FAST-LIO2；局部 BA 保持关闭
 - 为诊断加了 4 个参数（`fixed_preceding`、`gravity_sigma`、`world_grid`、`grid_offset`），默认全关；自检加了重力先验和世界系网格两项
 - 没解决：construction_seq2 上固定帧越多越差（0.044 → 0.120 m；只固定窗口前面的帧时 0.097 → 0.139 m），原因没有验证；激光项权重过大只是推断，没做对照实验；1 倍速的 5 次运行里后端收到的里程计条数都和记录器一致，但两次运行之间差 1 条（5870 / 5871，8631 / 8632），是 FAST-LIO2 输出的条数不同还是两边都漏了，没有查
+- 「slam 模式用 Voxel-SLAM，lio 模式用 FAST-LIO2」：计划写在 `docs/modes.md`。这次没有等确认就接着实现了（要求里写了「把代码框架搭好」），自己定的地方列在该文档第 6 节，等评审
+- 统一入口 `roslaunch star_slam star_slam.launch mode:=slam|lio`，接口节点 `star_slam`（C++）：`/star_slam/odometry`、`/star_slam/cloud_registered`、TF、`/star_slam/status`、服务 `/star_slam/finish`。上游未改
+- 命令：`star run slam|lio --seq <序列> | --bag <文件>`，`star live slam|lio`（接正在发布数据的 ROS master，可同时录原始数据）。原来的 `star run fast_lio|voxel_slam|star_slam` 保留作基线
+- 验证（`docs/results/modes.md`）：
+  - 第一轮没有复现基线：stadtgarten_seq2 的 `slam` 结果是实时 0.157 / 最终 0.148 m、重置 4 次（基线 0.179 / 0.145 m、17 次），跑 2 次相同
+  - 原因是回放开头丢消息：bag 不在页缓存里时，`rosbag play` 默认等 0.2 s 不够，Voxel-SLAM 收到的第一条 IMU 晚 34–50 ms（探测 5 次里 4 次）。`run_mode.py` 加 `-d 2` 后 5 次都不丢
+  - 修后各跑 1 次：`slam` 在 smoke 和两条验收序列上和基线逐项相同（0.050 / 0.040 m，0.179 / 0.145 m）。`lio`：construction_seq2 3 次 0.048、0.044、0.043 m（基线 0.044–0.046），stadtgarten_seq2 0.214 m（基线 0.218–0.219）。交叉验证全部 OK
+  - 修了一个导出错误：录像里没有某个话题时，rosbags 会读出所有话题
+- 发现：Voxel-SLAM 的初始化对开头几十毫秒的数据敏感，50 ms 的差别改变重置次数（17 → 4）和整条轨迹的误差；昨天 construction_seq2 两次基线之间的小差别（0.050 / 0.051 m）也是这个来源
+- 真机说明 `docs/real_robot.md`：驱动设置和检查、配置、时间戳、操作步骤、没有真值时怎么检查、限制。用改写成 livox_ros_driver2 格式的 smoke 片段排演了离线和实时两种方式（各 1 次，修回放之前）。**没有在任何真机上跑过**；驱动的信息来自读它的源码，没有在硬件上核对
+- 没解决：
+  - 为什么 0.2 s 不够、为什么只丢 IMU 开头几条，没有查 `rosbag play` 内部；原路径的三个运行脚本没有加 `-d 2`，基线没有重跑
+  - `lio_construction_seq2_20261215c` 的 0.048 m 为什么比同设置另外两次高，没有查；`lio` 在 stadtgarten_seq2 上比基线低 0.004–0.005 m，原因没有查
+  - 什么条件下 Voxel-SLAM 会反复重置，没有查清
+  - 镜像里没有 Livox 驱动（livox_ros_driver2 + Livox-SDK2），真机上驱动要另外装；`lio` 模式的世界系不按重力摆正
+  - 要问的：实际用什么雷达和计算机；驱动要不要放进镜像；`lio` 的世界系要不要摆正

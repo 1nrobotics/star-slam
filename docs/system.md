@@ -2,6 +2,8 @@
 
 2026-12-14。本文描述**现在能运行的系统**：定位算法是港大 MARS 的 Voxel-SLAM（原样封装，路线 R1），外面是本仓库的运行和验证工具。精度见 [results/voxel_slam.md](results/voxel_slam.md)，路线选择的来由见 [routes.md](routes.md)。
 
+2026-12-15 补充：系统有两种模式，`slam`（Voxel-SLAM）和 `lio`（FAST-LIO2），用同一个 launch 文件启动，对外是同一套话题。本文第 2–5 节讲的是 `slam` 模式内部；两种模式的差别和统一接口见 [modes.md](modes.md)，接真实传感器见 [real_robot.md](real_robot.md)。
+
 模块内部的描述来自我读 Voxel-SLAM `70fc8a28` 的源码（主要是 `voxelslam.cpp`），不是来自论文；拿不准的地方单独标了出来。
 
 ## 1. 目标
@@ -69,6 +71,8 @@
 
 ## 4. 接口
 
+下面是 Voxel-SLAM 的原生接口。使用者不直接用它：`star_slam.launch` 里的接口节点把它换成 `/star_slam/odometry` 等统一的名字（[modes.md](modes.md) 第 3 节），`lio` 模式下也是同样的名字。
+
 **输入**
 
 | 话题 | 类型 | 说明 |
@@ -94,6 +98,8 @@
 
 ## 5. 运行流程（`star run voxel_slam`）
 
+`star run slam` 的流程相同，区别是：容器里用 `star_slam.launch mode:=slam` 启动（脚本 `docker/ros/run_mode.py`），录的是 `/star_slam/odometry` 而不是 `/tf`，结束时调用 `/star_slam/finish` 服务。两条路径在验收序列上的结果对照见 [results/modes.md](results/modes.md)。
+
 1. 宿主机：把配置复制到运行目录，写 `meta.json`（上游提交号、镜像 ID、配置路径）。
 2. 容器内（`docker/ros/run_voxel_slam.py`）：启动 roscore 并打开仿真时间 → 加载参数 → 启动 `voxelslam` 和 `rosbag record /tf` → `rosbag play --clock` 按 1 倍速回放 → 位姿停止更新后设置 `finish` → 等最终位姿文件写完 → 停止。同时每秒采样一次进程的 CPU 和内存。
 3. 宿主机（`star/export.py`）：
@@ -117,13 +123,18 @@
 
 ```
 star/                    命令行工具（Python，宿主机，不依赖 ROS）            Apache-2.0
-  cli.py                   star build / fetch / run / eval / report / convert
-  methods/                 voxel_slam.py（主系统）、fast_lio.py（对比）
+  cli.py                   star build / fetch / run / live / eval / report / convert
+  methods/                 modes.py（slam / lio 两种模式，走统一接口）；
+                           voxel_slam.py、fast_lio.py（直接读上游原生输出，基线）；star_slam.py（R2，实验性）
   export.py                运行结果 → 轨迹、地图
   eval/                    检查点评测、RTK 对齐和基线、官方脚本交叉验证、性能统计
   datasets/ convert/       数据集下载、bag 转换
-docker/                  镜像：ROS Noetic + GTSAM 4.0.3 + 两个上游包
-  ros/                     容器内的运行脚本
+docker/                  镜像：ROS Noetic + GTSAM 4.0.3 + 上游包 + ros/star_slam
+  ros/                     容器内的运行脚本（run_mode.py：两种模式，bag 或实时数据）
+ros/star_slam/           我们自己的 catkin 包                                GPL-2.0
+  launch/star_slam.launch  mode:=slam|lio，启动上游节点和接口节点
+  src/star_slam_interface.cpp   接口节点：上游原生输出 → /star_slam/*
+  src/（其余）、launch/star_slam_backend.launch   R2 后端（实验性，第 7a 节）
 configs/rtk_slam/        每个方法一份配置，每个参数标明来源
 third_party/             上游 submodule：Voxel-SLAM、FAST_LIO、livox_ros_driver（只用消息定义）
 patches/                 对上游的补丁（目前为空：两个上游都没有改）
@@ -151,7 +162,7 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 
 | 项目 | 内容 |
 |---|---|
-| 启动 | `star run star_slam --seq <序列>`；`--replay <run>` 只在一份录下来的 FAST-LIO2 输出上跑后端；`launch/star_slam.launch` 启动同样的两个节点 |
+| 启动 | `star run star_slam --seq <序列>`；`--replay <run>` 只在一份录下来的 FAST-LIO2 输出上跑后端；`launch/star_slam_backend.launch` 启动同样的两个节点 |
 | 耦合 | 单向。后端不修正 FAST-LIO2 的地图，FAST-LIO2 的漂移只能事后在位姿上补 |
 | BALM2 的用法 | 只包含 `bavoxel.hpp` 和 `tools.hpp`（一个编译单元），用它的体素划分、代价和 Hessian；LM 循环是自己写的，因为上游的优化函数在平面不够时直接 `exit(0)`，并且不释放八叉树 |
 | 自检 | `star_slam_selftest`（合成数据），镜像构建时运行，不过就构建失败 |
@@ -163,7 +174,7 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 
 | 限制 | 影响 | 可能的处理 |
 |---|---|---|
-| 没有里程计话题，实时位姿只有 TF，时间戳不是扫描时刻 | 下游要用实时位姿不方便；我们靠事后对时间戳才得到干净的实时轨迹 | 打一个小补丁发布 `nav_msgs/Odometry`（要改上游，需要你同意） |
+| 实时位姿的时间戳是发布时刻，不是扫描时刻 | 接口节点已经把 TF 转成 `/star_slam/odometry`，但时间戳只能照搬；离线时靠事后对时间戳才得到干净的实时轨迹，在线做不到 | 给上游打一个小补丁带出扫描时刻（要改上游，需要你同意） |
 | 最终位姿只在结束时写文件 | 在线运行时拿不到优化后的轨迹 | 同上 |
 | 不输出单帧耗时 | 性能只有 CPU 和内存 | 同上，或者从 TF 发布间隔估计 |
 | 起步时在运动就可能反复初始化 | stadtgarten_seq2 开头 17 s 没有位姿 | 先查原因（是运动太剧烈还是参数），不要直接调参 |
@@ -174,6 +185,7 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 
 按顺序，每一步都能单独评测：
 
+0. **真机实验**：说明写好了（[real_robot.md](real_robot.md)），只用 bag 排演过，没有接过传感器。
 1. **地图复用**：用一条序列建图并保存，再用同一场景的另一条序列在这张图里定位（每个场景都有 seq1 和 seq2）。这是「完整定位系统」里唯一没验证的一项。
 2. **另外两条序列**：construction_seq1、stadtgarten_seq1，并把每个设置跑满 3 次。
 3. **lightning-lm 对标**：单独的 ROS2 镜像，用同一套评测。

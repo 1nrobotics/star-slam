@@ -65,6 +65,7 @@ def main():
     src.add_argument("--bag")
     src.add_argument("--live", action="store_true")
     ap.add_argument("--rate", type=float, default=1.0)
+    ap.add_argument("--start", type=float, default=0.0, help="--bag: skip this many seconds of the bag")
     ap.add_argument("--record-cloud", action="store_true", help="also record /star_slam/cloud_registered")
     ap.add_argument("--record-raw", action="store_true", help="--live: record the sensor topics to raw.bag")
     ap.add_argument("--idle", type=float, default=10.0, help="--bag: s without a pose after play = done")
@@ -89,7 +90,8 @@ def main():
             missing = [t for t in sensor_topics if t not in topics]
             if missing:
                 raise SystemExit(f"{args.bag} has no {missing}; topics in the bag: {sorted(topics)}")
-            result.update(bag=args.bag, rate=args.rate, scans_in_bag=topics[sensor_topics[0]].message_count,
+            result.update(bag=args.bag, rate=args.rate, start=args.start,
+                          scans_in_bag=topics[sensor_topics[0]].message_count,
                           lidar_type=topics[sensor_topics[0]].msg_type,
                           bag_start=b.get_start_time(), bag_end=b.get_end_time())
 
@@ -151,6 +153,7 @@ def main():
             # ~50 ms of a bag that is not in the page cache did not arrive (4 of 5 trials), and
             # on stadtgarten_seq2 that changes how Voxel-SLAM initialises (docs/results/modes.md).
             play = subprocess.Popen(["rosbag", "play", "--quiet", "-d", "2.0", "-r", str(args.rate)]
+                                    + (["-s", str(args.start)] if args.start else [])
                                     + (["--clock"] if sim_time else [])
                                     + [args.bag, "--topics"] + sensor_topics)
             procs.append(play)

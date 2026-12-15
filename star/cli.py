@@ -77,9 +77,12 @@ def cmd_run(args):
         kw = {"config": Path(args.config)} if args.config else {}
         if args.method in modes.MODES:
             info = modes.run(args.method, bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
-                             meta=meta, record_cloud=True if args.record_cloud else None, **kw)
+                             meta=meta, record_cloud=True if args.record_cloud else None,
+                             start=args.start, **kw)
             _print_trajectories(info)
         else:
+            if args.start:
+                sys.exit("--start is only for slam and lio")
             method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam, "star_slam": star_slam}[args.method]
             method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record, meta=meta, **kw)
         print(f"run directory: {out}")
@@ -209,6 +212,8 @@ def main(argv=None):
     r.add_argument("--replay", metavar="RUN", help="star_slam only: run the back end on the recorded "
                    "FAST_LIO output (record.bag) of this run instead of a dataset bag")
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
+    r.add_argument("--start", type=float, default=0.0, metavar="S",
+                   help="slam/lio: skip the first S seconds of the bag")
     r.add_argument("--config", help="override the method config file")
     r.add_argument("--name", help="run id (default: <method>_<seq>_<time>)")
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")

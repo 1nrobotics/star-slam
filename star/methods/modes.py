@@ -76,13 +76,16 @@ def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
 
 
 def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None, rate: float = 1.0,
-        keep_record: bool = False, meta: dict | None = None, record_cloud: bool | None = None) -> dict:
-    """Replay `bag` through the mode. The world-frame scans are recorded (for map.pcd) in lio
-    mode unless `record_cloud` says otherwise; slam mode takes its map from Voxel-SLAM's files."""
+        keep_record: bool = False, meta: dict | None = None, record_cloud: bool | None = None,
+        start: float = 0.0) -> dict:
+    """Replay `bag` through the mode, from `start` seconds into the bag. The world-frame scans
+    are recorded (for map.pcd) in lio mode unless `record_cloud` says otherwise; slam mode takes
+    its map from Voxel-SLAM's files."""
     bag, out = bag.resolve(), out.resolve()
-    cmd = _prepare(mode, out, image, config, {"bag": str(bag), "rate": rate, **(meta or {})})
+    cmd = _prepare(mode, out, image, config, {"bag": str(bag), "rate": rate, "start": start, **(meta or {})})
     cmd += ["-v", f"{bag.parent}:/data:ro", image, "python3", "/star_ros/run_mode.py", "--mode", mode,
-            "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate)]
+            "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate),
+            "--start", str(start)]
     if (mode == "lio") if record_cloud is None else record_cloud:
         cmd.append("--record-cloud")
     subprocess.run(cmd, check=True)

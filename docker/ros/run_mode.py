@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Run one of the two modes (slam = Voxel-SLAM, lio = FAST-LIO2) inside the container.
+
+Both go through launch/star_slam.launch, the same file a robot uses, and are observed only
+through the interface topics (docs/modes.md).
+
+--bag:  roscore -> roslaunch -> rosbag record -> rosbag play -> wait until the poses stop ->
+        /star_slam/finish -> stop.
+--live: the same launch and recording, input from the sensor drivers on the ROS network;
+        runs until SIGINT/SIGTERM, then finishes in the same way. A second signal skips the
+        wait for the final optimisation.
+
+slam mode with --bag runs on the bag clock (rosbag play --clock): Voxel-SLAM stamps its poses
+with ros::Time::now(), and only on the bag clock can they be matched to scans afterwards.
+
+Outputs in --out: record.bag (/star_slam/odometry, /star_slam/status, optionally
+/star_slam/cloud_registered), raw.bag (--record-raw: the sensor topics), resources.csv,
+star_slam.log, run_info.json, and what the upstream node writes itself
+(voxel_slam/<session>/..., fast_lio/Log/...).
+"""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+import types
+
+import psutil
+import rosbag
+import rosgraph
+import rospy
+import yaml
+from nav_msgs.msg import Odometry
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+from run_fast_lio import sample_resources, stop, wait_master
+
+UPSTREAM = {"slam": {"process": "voxelslam", "section": "General"},
+            "lio": {"process": "fastlio_mapping", "section": "common"}}
+
+
+def node_pid(launch, name, timeout=30.0):
+    """PID of the upstream node started by roslaunch."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            for c in psutil.Process(launch.pid).children(recursive=True):
+                if c.name() == name:
+                    return c.pid
+        except psutil.NoSuchProcess:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"{name} did not start; see star_slam.log")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", required=True, choices=sorted(UPSTREAM))
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--out", required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--bag")
+    src.add_argument("--live", action="store_true")
+    ap.add_argument("--rate", type=float, default=1.0)
+    ap.add_argument("--record-cloud", action="store_true", help="also record /star_slam/cloud_registered")
+    ap.add_argument("--record-raw", action="store_true", help="--live: record the sensor topics to raw.bag")
+    ap.add_argument("--idle", type=float, default=10.0, help="--bag: s without a pose after play = done")
+    ap.add_argument("--finish-timeout", type=float, default=3600.0,
+                    help="slam: s to wait for the final global optimisation and the pose file")
+    args = ap.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+    sec = cfg[UPSTREAM[args.mode]["section"]]
+    sensor_topics = [sec["lid_topic"], sec["imu_topic"]]
+    state_file = None
+    if args.mode == "slam":
+        session = os.path.join(sec["save_path"], sec["bagname"])
+        os.makedirs(os.path.dirname(session.rstrip("/")), exist_ok=True)
+        state_file = os.path.join(session, "alidarState.txt")
+
+    result = {"mode": args.mode, "live": args.live, "sensor_topics": sensor_topics}
+    if args.bag:
+        with rosbag.Bag(args.bag) as b:
+            topics = b.get_type_and_topic_info().topics
+            missing = [t for t in sensor_topics if t not in topics]
+            if missing:
+                raise SystemExit(f"{args.bag} has no {missing}; topics in the bag: {sorted(topics)}")
+            result.update(bag=args.bag, rate=args.rate, scans_in_bag=topics[sensor_topics[0]].message_count,
+                          lidar_type=topics[sensor_topics[0]].msg_type,
+                          bag_start=b.get_start_time(), bag_end=b.get_end_time())
+
+    signals = {"n": 0}
+    done = threading.Event()
+
+    def on_signal(*_):
+        signals["n"] += 1
+        done.set()
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+
+    log = open(os.path.join(args.out, "star_slam.log"), "w")
+    procs = []
+    core = None
+    if not rosgraph.is_master_online():
+        core = subprocess.Popen(["roscore"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait_master()
+        sim_time = bool(args.bag) and args.mode == "slam"
+        launch = subprocess.Popen(["roslaunch", "star_slam", "star_slam.launch", f"mode:={args.mode}",
+                                   f"config:={args.config}", f"sim_time:={str(sim_time).lower()}"],
+                                  stdout=log, stderr=subprocess.STDOUT, cwd=args.out)
+        procs.append(launch)
+        rospy.init_node("star_runner", anonymous=True, disable_signals=True)
+        count = {"n": 0, "last": time.time(), "status": None}
+
+        def on_odom(_):
+            count["n"] += 1
+            count["last"] = time.time()
+
+        def on_status(m):
+            count["status"] = m.data
+        rospy.Subscriber("/star_slam/odometry", Odometry, on_odom, queue_size=1000)
+        rospy.Subscriber("/star_slam/status", String, on_status, queue_size=1)
+        rospy.wait_for_service("/star_slam/finish", timeout=60)
+        upstream = types.SimpleNamespace(pid=node_pid(launch, UPSTREAM[args.mode]["process"]))
+
+        rec_topics = ["/star_slam/odometry", "/star_slam/status"]
+        if args.record_cloud:
+            rec_topics.append("/star_slam/cloud_registered")
+        rec = subprocess.Popen(["rosbag", "record", "-b", "2048", "-O", os.path.join(args.out, "record.bag")]
+                               + rec_topics, stdout=log, stderr=subprocess.STDOUT)
+        procs.append(rec)
+        raw = None
+        if args.live and args.record_raw:
+            raw = subprocess.Popen(["rosbag", "record", "-b", "2048", "-O", os.path.join(args.out, "raw.bag")]
+                                   + sensor_topics, stdout=log, stderr=subprocess.STDOUT)
+            procs.append(raw)
+        halt = threading.Event()
+        sampler = threading.Thread(target=sample_resources,
+                                   args=(upstream, os.path.join(args.out, "resources.csv"), halt))
+        sampler.start()
+        time.sleep(3.0)  # let subscribers connect before the first message
+
+        t_start = time.time()
+        if args.bag:
+            play = subprocess.Popen(["rosbag", "play", "--quiet", "-r", str(args.rate)]
+                                    + (["--clock"] if sim_time else [])
+                                    + [args.bag, "--topics"] + sensor_topics)
+            procs.append(play)
+            while play.poll() is None and launch.poll() is None and not done.is_set():
+                time.sleep(0.2)
+            result["play_exit"] = play.poll()
+            t_played = time.time()
+            while time.time() - count["last"] < args.idle and launch.poll() is None and not done.is_set():
+                time.sleep(0.5)
+            result.update(play_wall_s=t_played - t_start, process_wall_s=count["last"] - t_start)
+        else:
+            print(f"star_slam {args.mode} mode is running; waiting for {sensor_topics}. Ctrl-C to finish.",
+                  flush=True)
+            shown = None
+            while launch.poll() is None and not done.wait(5.0):
+                if count["status"] != shown:
+                    shown = count["status"]
+                    print(shown, flush=True)
+            result["live_wall_s"] = time.time() - t_start
+        if raw is not None:
+            stop(raw)
+
+        t_fin = time.time()
+        result["upstream_alive_at_finish"] = launch.poll() is None
+        if launch.poll() is None:
+            result["finish_message"] = rospy.ServiceProxy("/star_slam/finish", Trigger)().message
+        if state_file is not None:
+            size, seen = -1, signals["n"]
+            while launch.poll() is None and time.time() - t_fin < args.finish_timeout and signals["n"] == seen:
+                time.sleep(2.0)
+                new = os.path.getsize(state_file) if os.path.exists(state_file) else -1
+                if new > 0 and new == size:
+                    break
+                size = new
+            result["state_file_written"] = size > 0
+        result["finish_wall_s"] = time.time() - t_fin
+
+        time.sleep(1.5)  # one more status message
+        stop(launch)  # FAST-LIO2 writes Log/ on exit
+        halt.set()
+        sampler.join()
+        time.sleep(2.0)
+        stop(rec)
+        result.update(odometry_received=count["n"], launch_exit=launch.returncode, signals=signals["n"],
+                      status=json.loads(count["status"]) if count["status"] else None)
+        with open(os.path.join(args.out, "run_info.json"), "w") as f:
+            json.dump(result, f, indent=2)
+        print(json.dumps(result, indent=2), flush=True)
+    finally:
+        for p in procs:
+            stop(p, timeout=10)
+        if core is not None:
+            stop(core, timeout=10)
+        log.close()
+
+
+if __name__ == "__main__":
+    main()

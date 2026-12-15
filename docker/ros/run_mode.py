@@ -21,6 +21,7 @@ star_slam.log, run_info.json, and what the upstream node writes itself
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -56,6 +57,16 @@ def node_pid(launch, name, timeout=30.0):
     raise RuntimeError(f"{name} did not start; see star_slam.log")
 
 
+def state_files(save_path, bagname):
+    """Pose files of this run's sessions, oldest first. Voxel-SLAM starts a new session
+    (`<bagname><n>`) when it resets after initialisation; only the last one, and the earlier
+    ones a loop connects to it, get a pose file."""
+    names = [d for d in os.listdir(save_path) if re.fullmatch(re.escape(bagname) + r"\d*", d)
+             and os.path.exists(os.path.join(save_path, d, "alidarState.txt"))] \
+        if os.path.isdir(save_path) else []
+    return [os.path.join(save_path, d, "alidarState.txt") for d in sorted(names, key=len)]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", required=True, choices=sorted(UPSTREAM))
@@ -77,11 +88,8 @@ def main():
         cfg = yaml.safe_load(f)
     sec = cfg[UPSTREAM[args.mode]["section"]]
     sensor_topics = [sec["lid_topic"], sec["imu_topic"]]
-    state_file = None
     if args.mode == "slam":
-        session = os.path.join(sec["save_path"], sec["bagname"])
-        os.makedirs(os.path.dirname(session.rstrip("/")), exist_ok=True)
-        state_file = os.path.join(session, "alidarState.txt")
+        os.makedirs(sec["save_path"], exist_ok=True)
 
     result = {"mode": args.mode, "live": args.live, "sensor_topics": sensor_topics}
     if args.bag:
@@ -180,15 +188,16 @@ def main():
         result["upstream_alive_at_finish"] = launch.poll() is None
         if launch.poll() is None:
             result["finish_message"] = rospy.ServiceProxy("/star_slam/finish", Trigger)().message
-        if state_file is not None:
+        if args.mode == "slam":
             size, seen = -1, signals["n"]
             while launch.poll() is None and time.time() - t_fin < args.finish_timeout and signals["n"] == seen:
                 time.sleep(2.0)
-                new = os.path.getsize(state_file) if os.path.exists(state_file) else -1
+                files = state_files(sec["save_path"], sec["bagname"])
+                new = os.path.getsize(files[-1]) if files else -1
                 if new > 0 and new == size:
                     break
                 size = new
-            result["state_file_written"] = size > 0
+            result.update(state_file_written=size > 0, state_files=state_files(sec["save_path"], sec["bagname"]))
         result["finish_wall_s"] = time.time() - t_fin
 
         time.sleep(1.5)  # one more status message

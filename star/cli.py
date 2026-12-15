@@ -78,11 +78,12 @@ def cmd_run(args):
         if args.method in modes.MODES:
             info = modes.run(args.method, bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
                              meta=meta, record_cloud=True if args.record_cloud else None,
-                             start=args.start, **kw)
+                             start=args.start, prior=_run_dirs([args.map])[0] if args.map else None,
+                             prior_jud=args.map_jud, **kw)
             _print_trajectories(info)
         else:
-            if args.start:
-                sys.exit("--start is only for slam and lio")
+            if args.start or args.map:
+                sys.exit("--start and --map are only for slam and lio")
             method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam, "star_slam": star_slam}[args.method]
             method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record, meta=meta, **kw)
         print(f"run directory: {out}")
@@ -93,6 +94,16 @@ def _print_trajectories(info):
         print(f"{name}: {s['poses']} poses, {s['duration_s']:.1f} s, path {s['path_length_m']:.1f} m, "
               f"end to start {s['end_to_start_m']:.3f} m (z {s['end_to_start_z_m']:+.3f} m), "
               f"largest step {s['max_step_m']:.3f} m")
+    ex = info.get("export", {})
+    if len(ex.get("sessions", [])) > 1 and "prior_map" not in ex:
+        print(f"WARNING: Voxel-SLAM reset after initialising; sessions {ex['sessions']}, "
+              f"the trajectories are those of {ex['session']} only")
+    m = ex.get("prior_map")
+    if m:
+        print(f"prior map: {m['candidates']} loop candidates, {m['above_threshold']} above the threshold, "
+              f"{m['icp_passed']} passed ICP; " +
+              (f"relocalised {m['first_edge_after_s']:.1f} s after the first pose" if m["relocalised"]
+               else "NOT relocalised: the trajectories are in this session's own frame"))
 
 
 def cmd_live(args):
@@ -214,6 +225,10 @@ def main(argv=None):
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
     r.add_argument("--start", type=float, default=0.0, metavar="S",
                    help="slam/lio: skip the first S seconds of the bag")
+    r.add_argument("--map", metavar="RUN", help="slam: load the map saved by this slam run and relocalise "
+                   "in it (Voxel-SLAM multi-session, docs/map_reuse.md)")
+    r.add_argument("--map-jud", type=float, metavar="X", help="--map: loop score threshold for the loaded "
+                   "sessions (default: Loop/jud_default of the config)")
     r.add_argument("--config", help="override the method config file")
     r.add_argument("--name", help="run id (default: <method>_<seq>_<time>)")
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")

@@ -51,6 +51,7 @@ Voxel-SLAM 的完成标志：`traj_imu.tum`（实时）、`traj_final.tum`（最
 - `--start <秒>`：从 bag 的第几秒开始播。用来查初始化的问题（[docs/voxel_slam_issues.md](../../docs/voxel_slam_issues.md)）；验收结果一律从头播。
 - `--map <以前的 slam 运行>`（只有 `slam`）：读入那次运行保存的地图，在里面找回环（[docs/map_reuse.md](../../docs/map_reuse.md)）。结束时打印 `prior map: …`；写着 `NOT relocalised` 时这次运行和地图没有接上，轨迹在自己的坐标系里。内存要够：实测 construction 的两条序列一起 4.5 GB，stadtgarten 的两条一起 10–11 GB。实时轨迹可能在序列中途才进入地图坐标系，这时 `eval/` 里整条实时轨迹的对齐 B 没有意义、和官方脚本的交叉验证会不一致，看 `eval_map/`。
 - `slam` 结束时如果打印 `WARNING: Voxel-SLAM reset after initialising; sessions [...]`：初始化成功以后又重置过，轨迹只有最后一个会话的，前面一段没有位姿。评测时看「检查点 n/总数」有没有少。
+- 想知道初始化为什么反复失败：`python -m star.eval.init_diag log <run_id>` 把每次尝试分成「成功 / 收敛但平面不够（退化）/ 没收敛」；`python -m star.eval.init_diag scene --seq <序列> --at <秒>` 数设备静止处原始点云里的平面（我们自己的近似实现，只用来比较位置，见 `docs/voxel_slam_issues.md` 第 8 节）。两个都只打印，不写文件。
 
 自己录的 bag 用 `star run slam|lio --bag <文件>`：没有检查点，不能做第 4 步，只能看上面打印的统计。接实时传感器用 `star live slam|lio`，步骤和排演方法见 [docs/real_robot.md](../../docs/real_robot.md)。
 

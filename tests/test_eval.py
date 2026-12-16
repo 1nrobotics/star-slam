@@ -212,3 +212,54 @@ def test_sensitivity_to_one_checkpoint_with_an_early_time_stamp():
     assert m["all"]["n"] == 3 and m["without"]["n"] == 2
     assert m["without"]["rmse_3d"] == pytest.approx(np.sqrt((0.09 + 0.16) / 2))
     assert m["without"]["max_3d"] == pytest.approx(0.4) and m["all"]["max_3d"] == pytest.approx(1.2)
+
+
+def test_init_diag_reads_the_attempts_upstream_prints():
+    """`motion_init` prints one line per iteration and one `mn:` line per attempt; the verdict
+    follows voxelslam.cpp:649-674."""
+    from star.eval import init_diag
+
+    def attempt(rel, g, eig):
+        return [f"{i}: 0.1 0.2 {g}: {g} {r}" for i, r in enumerate(rel)] + [f"mn: {eig[0]} {eig[1]} {eig[2]}", "init time: 0.5"]
+
+    log = "\n".join(
+        attempt([0.99, 0.30, 0.04, 0.008], 9.80, (8.4, 43.1, 65.5))          # converged, too few planes one way
+        + ["\x1b[33m[ WARN] Reset\x1b[0m"]
+        + attempt([0.99, 0.5] + [5.205] * 8, 9.55, (0.0, 0.0, 0.0))        # every trial step rejected
+        + attempt([0.9, 0.4, 0.3, 0.2, 0.15, 0.2, 0.1, 0.12, 0.2, 0.7], 10.07, (0.0, 0.0, 0.0))
+        + attempt([0.99, 0.30, 0.04, 0.008], 10.20, (40.0, 50.0, 60.0))     # gravity norm outside 9.6-10.0
+        + attempt([0.95, 0.27, 0.03, 0.005], 9.82, (48.0, 93.0, 263.0))[:-2]  # `mn:` line lost
+        + attempt([0.95, 0.27, 0.03, 0.005], 9.82, (48.0, 93.0, 263.0))
+        + attempt([0.99, 0.01, 0.2, 0.3], 9.8, (0.0, 0.0, 0.0))             # below 0.05 before iteration 2 does not count
+        + ["0: 0.1 0.2 9.8: 9.8 0.99", "1: 0.1 0.2 9.8: 9.8 0.3", "2: 0.1 0.2 9.8: 9.8 0.001",
+           "mn: 2.349753 14.1\x1b[33m[WARN] [1797317146.380, 1762269342.963]: Reset\x1b[0m"])  # cut short
+    a = init_diag.attempts(log)
+    assert [x["verdict"] for x in a] == ["degenerate", "no convergence: stuck", "no convergence: slow",
+                                         "gravity norm", "unknown (output lost)", "ok", "no convergence: slow",
+                                         "degenerate"]
+    assert a[7]["eig"] == [pytest.approx(2.349753)] and a[7]["planes"] is None
+    assert a[0]["planes"] == pytest.approx(117.0) and a[0]["iterations"] == 4 and a[1]["iterations"] == 10
+    assert a[5]["g_norm"] == pytest.approx(9.82) and a[5]["rel_change"][-1] == pytest.approx(0.005)
+
+
+def test_init_diag_counts_planes_per_direction():
+    """A floor and one wall: planes in two directions, none in the third, so the smallest
+    eigenvalue of the normal scatter is 0 however many planes there are."""
+    from star.eval import init_diag
+
+    rng = np.random.default_rng(0)
+    g = np.stack(np.meshgrid(np.arange(0.05, 4, 0.1), np.arange(0.05, 4, 0.1)), -1).reshape(-1, 2)
+    floor = np.column_stack([g, 0.3 + rng.normal(0, 0.005, len(g))])
+    wall = np.column_stack([g[:, 0], 3.7 + rng.normal(0, 0.005, len(g)), 1 + g[:, 1]])
+    up = np.array([0.0, 0.0, 1.0])
+    s = init_diag.scene_stats(np.vstack([floor, wall]), up, 0.0025)
+    assert s["ground_like"] == 16 and s["wall_like"] == 16 and s["planes"] == 32
+    assert s["eig"][0] < 0.01 and s["eig"][1] == pytest.approx(16, abs=0.01) and s["weakest_vertical"] < 0.01
+    assert sum(s["eig"]) == pytest.approx(s["planes"])
+    # a second wall across the first fills the third direction
+    wall2 = np.column_stack([3.7 + rng.normal(0, 0.005, len(g)), g[:, 0], 1 + g[:, 1]])
+    s2 = init_diag.scene_stats(np.vstack([floor, wall, wall2]), up, 0.0025)
+    assert s2["eig"][0] >= 8
+    # preprocessing: every 3rd point, nothing inside the blind zone, one point per 0.1 m cell
+    scan = np.array([[0.1, 0, 0], [9, 9, 9], [9, 9, 9], [1.0, 0, 0], [9, 9, 9], [9, 9, 9], [1.01, 0.01, 0]])
+    assert len(init_diag.preprocess([scan])) == 1

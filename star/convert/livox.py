@@ -123,11 +123,33 @@ def pc2_to_custom_ros1(msg, time_field: str = "offset_time", time_unit: str = "n
     return buf + out.tobytes()
 
 
+def merge_custom_ros1(raws: list[bytes]) -> bytes:
+    """Consecutive ROS1 CustomMsg as one scan: header and timebase of the first, every point's
+    time relative to the first header stamp. What the driver sends with a lower `publish_freq`."""
+    parsed = [custom_points_ros1(r) for r in raws]
+    h0 = parsed[0][0]
+    t0 = h0["sec"] * 1_000_000_000 + h0["nanosec"]
+    out = []
+    for h, pts in parsed:
+        pts = pts.copy()
+        dt = h["sec"] * 1_000_000_000 + h["nanosec"] - t0 + pts["offset_time"].astype(np.int64)
+        if len(dt) and (dt.min() < 0 or dt.max() > np.iinfo(np.uint32).max):
+            raise ValueError("scans to merge are not in time order or too far apart")
+        pts["offset_time"] = dt.astype(np.uint32)
+        out.append(pts)
+    out = np.concatenate(out)
+    frame = h0["frame_id"].encode()
+    buf = struct.pack("<III", h0["seq"], h0["sec"], h0["nanosec"])
+    buf += struct.pack("<I", len(frame)) + frame
+    buf += struct.pack("<QIB3sI", h0["timebase"], len(out), h0["lidar_id"], b"\0\0\0", len(out))
+    return buf + out.tobytes()
+
+
 def custom_points_ros1(raw: bytes) -> tuple[dict, np.ndarray]:
     """Parse ROS1 CustomMsg bytes into (header info, points array). Used by tests/tools."""
     seq, sec, nsec, flen = struct.unpack_from("<IIII", raw, 0)
     p = 16
-    frame = raw[p:p + flen].decode()
+    frame = bytes(raw[p:p + flen]).decode()
     p += flen
     timebase, point_num, lidar_id, _rsvd, n = struct.unpack_from("<QIB3sI", raw, p)
     p += 8 + 4 + 1 + 3 + 4

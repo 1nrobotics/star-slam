@@ -148,6 +148,33 @@ def test_time_window_and_topic_filter(ros1_bag, tmp_path):
     assert ts[0] == T0 + 100_000_000 and ts[-1] == T0 + 195_000_000
 
 
+@pytest.mark.parametrize("via_ros2", [False, True])
+def test_merge_scans_and_rename(ros1_bag, tmp_path, via_ros2):
+    src = ros1_bag
+    if via_ros2:  # as a recording made under ROS 2 with a namespace
+        src = tmp_path / "r2"
+        rewrite(ros1_bag, src, Options(livox="v2", include_topics=["/livox/lidar", "/livox/imu"],
+                                       rename={"/livox/lidar": "/robot1/livox/lidar"}))
+    name = "/robot1/livox/lidar" if via_ros2 else "/livox/lidar"
+    out = tmp_path / "m.bag"
+    counts = rewrite(src, out, Options(include_topics=[name, "/livox/imu"], livox_merge=3, rename={name: "/scan"}))
+    assert counts == {"/scan": 3, "/livox/imu": 200}  # 10 scans: three groups, the tenth is dropped
+    a, b = read_raw(ros1_bag), read_raw(out)
+    assert b["/livox/imu"] == a["/livox/imu"]
+    for k, (t, raw, _type) in enumerate(b["/scan"]):
+        group = a["/livox/lidar"][3 * k:3 * k + 3]
+        assert t == group[-1][0]  # written when the last part arrived
+        hdr, pts = livox.custom_points_ros1(raw)
+        first = livox.custom_points_ros1(group[0][1])[0]
+        assert (hdr["sec"], hdr["nanosec"], hdr["timebase"]) == (first["sec"], first["nanosec"], first["timebase"])
+        want = [livox.custom_points_ros1(r)[1] for _t, r, _ in group]
+        assert hdr["point_num"] == len(pts) == sum(len(w) for w in want)
+        shift = np.repeat([0, 100_000_000, 200_000_000], [len(w) for w in want])  # the fixture is 10 Hz
+        np.testing.assert_array_equal(pts["offset_time"], np.concatenate(want)["offset_time"] + shift)
+        for f in ("x", "y", "z", "reflectivity", "tag", "line"):
+            np.testing.assert_array_equal(pts[f], np.concatenate(want)[f])
+
+
 def test_refuses_overwrite(ros1_bag, tmp_path):
     out = tmp_path / "o.bag"
     rewrite(ros1_bag, out)

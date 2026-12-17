@@ -263,3 +263,54 @@ def test_init_diag_counts_planes_per_direction():
     # preprocessing: every 3rd point, nothing inside the blind zone, one point per 0.1 m cell
     scan = np.array([[0.1, 0, 0], [9, 9, 9], [9, 9, 9], [1.0, 0, 0], [9, 9, 9], [9, 9, 9], [1.01, 0.01, 0]])
     assert len(init_diag.preprocess([scan])) == 1
+
+
+# --- error against a ground-truth trajectory (star.eval.ate) -------------------------------------
+
+def _wandering_traj(n=600, seed=3):
+    """10 Hz poses turning about all three axes, so that a lever is observable."""
+    t = 100.0 + 0.1 * np.arange(n)
+    s = 0.1 * np.arange(n)
+    p = np.stack([3 * np.sin(0.2 * s), 2 * np.cos(0.13 * s), 0.3 * np.sin(0.5 * s)], axis=1)
+    q = Rotation.from_euler("zyx", np.stack([0.4 * s, 0.5 * np.sin(0.3 * s), 0.4 * np.cos(0.2 * s)], axis=1)).as_quat()
+    return t, p, q
+
+
+def _gt_of(traj, lever, rate=100.0, shift=0.0):
+    """Ground truth at `rate`: the lever point of the trajectory in another world frame."""
+    from scipy.interpolate import CubicSpline
+    from scipy.spatial.transform import Slerp
+    t, p, q = traj
+    tg = np.arange(t[0], t[-1], 1.0 / rate)
+    pg = CubicSpline(t, p)(tg + shift) + Slerp(t, Rotation.from_quat(q))(np.clip(tg + shift, t[0], t[-1])).apply(lever)
+    W = Rotation.from_euler("zyx", [1.0, 0.2, -0.1])
+    return tg, W.apply(pg) + [5.0, -2.0, 1.0]
+
+
+def test_ate_is_zero_for_the_same_motion_and_sees_a_wrong_lever():
+    from star.eval import ate
+    traj, lever = _wandering_traj(), np.array([-0.078, -0.066, -0.001])
+    gt_t, gt_p = _gt_of(traj, lever)
+    s = ate.ate(traj, gt_t, gt_p, lever)
+    assert s["n"] >= len(traj[0]) - 2 and s["rmse"] < 1e-3   # the ends have no ground truth on one side
+    assert ate.ate(traj, gt_t, gt_p, -lever)["rmse"] > 0.1
+    np.testing.assert_allclose(ate.fit_lever(traj, gt_t, gt_p), lever, atol=1e-3)
+
+
+def test_ate_leaves_out_poses_in_gaps_of_the_ground_truth():
+    from star.eval import ate
+    traj = _wandering_traj()
+    gt_t, gt_p = _gt_of(traj, np.zeros(3))
+    hole = (gt_t > 120.0) & (gt_t < 130.0)                   # the markers were not seen for 10 s
+    s = ate.ate(traj, gt_t[~hole], gt_p[~hole])
+    assert len(traj[0]) - 104 <= s["n"] <= len(traj[0]) - 99 and s["rmse"] < 1e-3
+    assert not ((s["t"] > 120.05) & (s["t"] < 129.95)).any()
+    assert ate.ate(traj, gt_t[:2], gt_p[:2]) is None
+
+
+def test_ate_clock_offset():
+    from star.eval import ate
+    traj = _wandering_traj()
+    gt_t, gt_p = _gt_of(traj, np.zeros(3), shift=-0.05)      # the ground truth's clock is 50 ms ahead
+    assert ate.ate(traj, gt_t, gt_p)["rmse"] > 0.02
+    assert ate.ate(traj, gt_t, gt_p, time_offset=0.05)["rmse"] < 2e-3

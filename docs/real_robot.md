@@ -4,17 +4,18 @@
 
 ## 0. 先说清楚：哪些验证过，哪些没有
 
-**这份说明没有在任何真机上跑过。** 我们手里没有传感器，下面每一条的依据分三类，表里写明。
+**这份说明没有在我们自己的任何真机上跑过。** 我们手里没有传感器，下面每一条的依据写在表里。2026-12-17 起多了一类：别人的机器人上录的公开数据，离线回放。
 
 | 内容 | 依据 |
 |---|---|
 | `star live` 能接上另一个进程发来的数据，Ctrl-C 后收尾、导出 | 排演过：另一个容器用 `rosbag play` 当「传感器」，墙上时钟，两种模式各 1 次（第 5 节） |
 | 两个上游能直接收 `livox_ros_driver2/CustomMsg`，加速度单位是 g 也能用 | 排演过：把数据集片段改写成这种格式再跑（第 5 节）。发消息的是 `rosbag play`，**不是驱动本身** |
-| 驱动的话题名、消息类型、单位、时间戳规则 | 读 `livox_ros_driver2` 源码（master `2144554`），没有接硬件验证 |
+| 两种模式在机器人上的 Mid-360 的录像上能用，默认配置不用改 | 公开数据集 TudoRun（Unitree Go2 四足机器人 + Mid-360，动捕真值），8 条序列离线回放：`slam` 8 条都正常（最终轨迹位置 RMSE 0.005–0.009 m），`lio` 7 条正常、1 条失败。见 [results/tudorun.md](results/tudorun.md)。是别人的机器人、别人的驱动设置（30 Hz，我们合成 10 Hz 后跑），**不是实时接传感器** |
+| 驱动的话题名、消息类型、单位、时间戳规则 | 读 `livox_ros_driver2` 源码（master `2144554`），没有接硬件验证。TudoRun 的录像（驱动第 2 版录的）和读到的一致：`CustomMsg`、加速度单位 g、IMU 200 Hz |
 | 雷达出厂 IP 是 `192.168.1.1XX`、IMU 是 200 Hz | 只是印象，没有查到出处。以雷达标签和 `rostopic hz` 为准 |
 | 机载电脑的算力够不够 | 没测。我们只在一台 20 核 x86 台式机上跑过；镜像没有在 ARM（Jetson 等）上构建过 |
 
-硬件按 **Livox Mid-360 + 它内置的 IMU** 写，因为这是唯一有数据验证过的配置（RTK-SLAM 数据集就是这个传感器）。别的雷达要先做第 3 节的配置和第 5 节的排演。
+硬件按 **Livox Mid-360 + 它内置的 IMU** 写，因为这是唯一有数据验证过的配置（RTK-SLAM 和 TudoRun 两个数据集都是这个传感器）。别的雷达要先做第 3 节的配置和第 5 节的排演。
 
 ## 1. 需要什么
 
@@ -38,7 +39,7 @@
 | `config/MID360_config.json` | `host_net_info` 里的 4 个 IP | 电脑连雷达那个网口的 IP（文件默认 `192.168.1.5`） |
 | 同上 | `lidar_configs[0].ip` | 雷达的 IP（文件默认 `192.168.1.12`，必须改成实际的） |
 | `launch_ROS1/msg_MID360.launch` | `xfer_format` | `1`（Livox 自定义消息，带逐点时间）。这个文件的默认值就是 1。**不要用 `rviz_MID360.launch`**，它发的是 `PointCloud2` |
-| 同上 | `publish_freq` | `10.0`（默认） |
+| 同上 | `publish_freq` | `10.0`（默认）。不要调高：在 30 Hz 的录像上 `slam` 的初始化要试 2–7 次，开头就在动的一条 29 s 后才有位姿（[results/tudorun.md](results/tudorun.md) 第 4 节） |
 | 同上 | `multi_topic` | `0`（默认）。设成 1 话题名会带上 IP 后缀 |
 
 启动后检查（没有装 ROS 的电脑可以借我们的镜像执行，命令前加 `docker run --rm --network host star-slam:dev`）：
@@ -46,7 +47,7 @@
 | 命令 | 应该看到 |
 |---|---|
 | `rostopic hz /livox/lidar` | 约 10 Hz |
-| `rostopic hz /livox/imu` | 约 200 Hz |
+| `rostopic hz /livox/imu` | 约 200 Hz，而且稳定。IMU 断 0.2 s 左右，两种模式的位姿都会跳，`lio` 可能回不来（[results/tudorun.md](results/tudorun.md) 第 3 节） |
 | `rostopic info /livox/lidar` | 类型 `livox_ros_driver2/CustomMsg` |
 | `rostopic echo -n 1 /livox/imu/linear_acceleration` | 静止时模长约 **1**（单位是 g，驱动不换算）。约 9.8 也可以，见下 |
 | `rostopic echo -n 1 /livox/imu/header/stamp` 和 `date +%s` | 见第 4 节 |
@@ -54,6 +55,15 @@
 加速度单位：两个上游都能处理 g。FAST-LIO2 用静止时的模长归一（`IMU_Processing.hpp:266`），g 和 m/s² 都行。Voxel-SLAM 只在**话题名正好是 `/livox/imu`** 且模长 < 2 时才乘 9.8（`ekf_imu.hpp:202`）：所以 `slam` 模式下不要给 IMU 话题改名或加命名空间；改了名，加速度会被当成 m/s²，结果是错的。
 
 消息类型：两个上游订阅的是第 1 版驱动的 `livox_ros_driver/CustomMsg`。第 2 版的字段完全相同，ROS1 建立连接时只比对消息定义的 md5，所以不改上游也能收到。这一点用改写过的 bag 验证过，没有用真驱动验证。
+
+已经录好的数据不符合上面的设置时（话题带命名空间、扫描不是 10 Hz），离线跑之前先改写，不用改配置：
+
+```bash
+star convert <录像> <输出>.bag --topics /robot1/livox/lidar /robot1/livox/imu \
+    --rename /robot1/livox/lidar:/livox/lidar /robot1/livox/imu:/livox/imu --livox-merge 3
+```
+
+`--livox-merge 3` 把每 3 个连续的扫描合成 1 个（30 Hz → 10 Hz）。TudoRun 就是这样处理的；合成出来的扫描和驱动直接按 10 Hz 发的是否逐点相同没有核对过。
 
 ## 3. 配置文件
 

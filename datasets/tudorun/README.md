@@ -37,7 +37,7 @@
 star fetch tudorun --seq TudoRun01          # 或 --seq all（5.6 GB，转换后另占 11 GB）
 ```
 
-- 不需要申请权限。按 `manifest.yaml` 里的 revision 下载 `<序列>/<序列>.db3`、`metadata.yaml`、`GT/<序列>_gt.txt` 和 `readme.txt`，校验大小和 sha256，放在 `$STAR_DATA_ROOT/tudorun/raw/`。
+- 不需要申请权限。从 Hugging Face 实际下载过一次 TudoRun01（临时的 `STAR_DATA_ROOT`）：校验通过，转换出的两个 bag 和评测用的逐字节相同。按 `manifest.yaml` 里的 revision 下载 `<序列>/<序列>.db3`、`metadata.yaml`、`GT/<序列>_gt.txt` 和 `readme.txt`，校验大小和 sha256，放在 `$STAR_DATA_ROOT/tudorun/raw/`。
 - bag 是 ROS2 的 sqlite3 格式。转成两个 ROS1 bag，放在 `$STAR_DATA_ROOT/tudorun/bags/`：
 
 | 文件 | 内容 |

@@ -15,6 +15,7 @@
 | [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、已知限制 |
 | [docs/modes.md](docs/modes.md) | 两种模式的差别、统一接口（话题、TF、服务） |
 | [docs/real_robot.md](docs/real_robot.md) | 真机实验说明（只用 bag 排演过，没有接过传感器） |
+| [docs/results/tudorun.md](docs/results/tudorun.md) | 四足机器人上的 Mid-360 公开数据（TudoRun，动捕真值）上两种模式的结果 |
 | [docs/results/comparison.md](docs/results/comparison.md) | 各模式在四条序列上的精度对比，包括带旧地图定位 |
 | [docs/voxel_slam_issues.md](docs/voxel_slam_issues.md) | Voxel-SLAM 的问题：反复初始化、中途重置、不闭环 |
 | [docs/map_reuse.md](docs/map_reuse.md) | 先建图、再在图里定位：Voxel-SLAM 能做到什么，怎么用，怎么评测 |
@@ -37,6 +38,8 @@ RTK-SLAM 数据集上的结果（检查点上的 3D 均方根误差 [m]；括号
 - construction 两行括号里的数是不让检查点 MS0004 参与时的结果：construction_seq1 的这个点真值时间戳有问题，评测规程没有改，两种都列。
 - Voxel-SLAM 没有「只定位」的模式，`--map` 是多会话建图：读入旧地图，再完整跑一遍 SLAM 并和旧图接上。
 - 全部运行、带地图时实时轨迹的结果、RTK 自己的精度、没有做的事：[docs/results/comparison.md](docs/results/comparison.md)。
+
+机器人上的 Mid-360（公开数据集 TudoRun：Unitree Go2 四足机器人，动捕真值，8 条室内序列，10 Hz 扫描，每条 1 次运行）：和动捕轨迹比的位置 RMSE，`slam` 最终轨迹 0.005–0.009 m、实时 0.008–0.030 m，8 条都是一次初始化成功；`lio` 在 7 条上是 0.019–0.031 m，在 TudoRun08 上失败（1.04 m，重复 1 次相同；这条录像里 IMU 有 0.2 s 左右的空档）。口径和上表不同（没有官方脚本），两边的数字不能直接比。见 [docs/results/tudorun.md](docs/results/tudorun.md)。
 
 `star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。两条验收序列上是 0.043–0.047 和 0.228–0.235 m（2 次；FAST-LIO2 0.044–0.046 和 0.218–0.219 m），没有超过 FAST-LIO2，目前是实验性的。
 

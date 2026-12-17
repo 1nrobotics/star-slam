@@ -1,6 +1,6 @@
 """Position error against a ground-truth trajectory: `python -m star.eval.ate <run>... --gt FILE`.
 
-A diagnostic for data with a motion-capture trajectory (TudoRun, docs/tudorun.md), not part of the
+A diagnostic for data with a motion-capture trajectory (TudoRun, datasets/tudorun/README.md), not part of the
 protocol of `star eval` (which is for the checkpoints of RTK-SLAM): nothing is written to the run
 directory.
 

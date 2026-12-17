@@ -61,6 +61,8 @@ star run lio --seq construction_seq2                    # lio 模式
 star run slam --seq construction_seq2 --map <slam 运行>  # 读入那次运行保存的地图，在里面找回环（多会话），见 docs/map_reuse.md
 star run slam --seq stadtgarten_seq2 --start 20         # 从 bag 的第 20 s 起播（查初始化问题用）
 star run slam --bag my.bag                              # 自己录的 bag（没有真值，不能 star eval）
+star fetch tudorun --seq TudoRun01                      # 四足机器人上的 Mid-360 + 动捕真值，见 datasets/tudorun/README.md
+python -m star.eval.ate <run_id> --gt <真值.tum> --lever X Y Z   # 和真值轨迹比位置误差（诊断，只打印）
 star live slam                                          # 接实时传感器，Ctrl-C 结束并导出，见 docs/real_robot.md
 star run voxel_slam --seq construction_seq2             # 基线：不经过统一接口，直接读上游输出
 star run fast_lio --seq construction_seq2               # 同上
@@ -69,6 +71,7 @@ star refine hba <run_id>                                # 对一次运行做离�
 star eval <run_id>                                      # 检查点误差、RTK 对比，并与官方评测脚本交叉验证
 star report <run_id> ...                                # 生成 Markdown 汇总表
 star convert in.bag out_ros2 --livox v2                 # 数据转换工具，见 star convert -h
+star convert in_ros2 out.bag --rename /robot1/livox/imu:/livox/imu --livox-merge 3   # 话题改名；30 Hz 的扫描合成 10 Hz
 ```
 
 `--seq all` 会依次跑完全部 4 条序列；`--seq smoke` 跑 CI 用的 145 s 片段。

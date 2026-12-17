@@ -13,6 +13,10 @@ For each `traj_*.tum` of a run:
      no ground truth;
   3. one SE(3) (no scale) is fitted to all pairs, and the distances that remain are reported.
 
+Where the ground truth has a gap of 10 s or more (the device left the tracked volume and came
+back), a second result is printed: the SE(3) fitted to the poses before the gap only, and the
+error of the poses after it.
+
 `--diagnose` also prints how the result depends on things the data set does not let us check
 independently: the lever (zero, the given one, its negative, and one fitted to this run) and a
 constant offset between the two clocks. These are printed to be read, not to be chosen from.
@@ -67,6 +71,31 @@ def ate(traj, gt_t, gt_p, lever=(0.0, 0.0, 0.0), time_offset: float = 0.0, max_g
             "errors": d, "t": t[ok], "R": R, "t_fit": tr}
 
 
+def across_gap(traj, gt_t, gt_p, lever=(0.0, 0.0, 0.0), max_gap: float = 0.05, min_gap: float = 10.0) -> dict | None:
+    """For a trajectory that leaves the tracked volume and comes back: the SE(3) is fitted to the
+    poses before the longest gap of the ground truth only, and the error of the poses after it is
+    what has accumulated on the way. None: no gap of `min_gap` seconds with 3 poses on both sides."""
+    t, p, q = traj
+    ref, ok = associate(t, gt_t, gt_p, max_gap)
+    inside = (gt_t[:-1] >= t[0]) & (gt_t[1:] <= t[-1])
+    d = np.where(inside, np.diff(gt_t), 0.0)
+    if not len(d) or d.max() < min_gap:
+        return None
+    k = int(np.argmax(d))
+    before, after = ok & (t <= gt_t[k]), ok & (t >= gt_t[k + 1])
+    if before.sum() < 3 or after.sum() < 3:
+        return None
+    est = align.lever(p, q, lever)
+    R, tr = align.umeyama_se3(est[before], ref[before])
+    e = np.linalg.norm(align.apply(R, tr, est) - ref, axis=1)
+    path = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    return {"gap_s": float(d[k]), "n_before": int(before.sum()), "n_after": int(after.sum()),
+            "rmse_before": float(np.sqrt((e[before] ** 2).mean())),
+            "rmse_after": float(np.sqrt((e[after] ** 2).mean())), "max_after": float(e[after].max()),
+            "first_after": float(e[after][0]),
+            "path_in_gap_m": float(path[(t[1:] > gt_t[k]) & (t[1:] <= gt_t[k + 1])].sum())}
+
+
 def fit_lever(traj, gt_t, gt_p, max_gap: float = 0.05, iterations: int = 20):
     """The lever that minimises the error of this trajectory (alternating with the SE(3) fit).
     Only observable when the device turns about more than one axis."""
@@ -110,6 +139,11 @@ def main(argv=None):
             x = s["rmse_xyz"]
             print(f"{f.name}: RMSE {s['rmse']:.3f} m (x {x[0]:.3f}, y {x[1]:.3f}, z {x[2]:.3f}), median {s['median']:.3f}, "
                   f"max {s['max']:.3f}; {s['n']} of {s['poses']} poses with ground truth, {s['gt_path_m']:.1f} m of it")
+            g = across_gap(traj, gt_t, gt_p, args.lever, args.max_gap)
+            if g:
+                print(f"    fitted before the {g['gap_s']:.0f} s gap of the ground truth only ({g['n_before']} poses, RMSE {g['rmse_before']:.3f}): "
+                      f"after it ({g['n_after']} poses, {g['path_in_gap_m']:.0f} m travelled in between) "
+                      f"first {g['first_after']:.3f}, RMSE {g['rmse_after']:.3f}, max {g['max_after']:.3f}")
             if not args.diagnose:
                 continue
             lev = fit_lever(traj, gt_t, gt_p, args.max_gap)

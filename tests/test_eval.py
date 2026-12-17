@@ -314,3 +314,19 @@ def test_ate_clock_offset():
     gt_t, gt_p = _gt_of(traj, np.zeros(3), shift=-0.05)      # the ground truth's clock is 50 ms ahead
     assert ate.ate(traj, gt_t, gt_p)["rmse"] > 0.02
     assert ate.ate(traj, gt_t, gt_p, time_offset=0.05)["rmse"] < 2e-3
+
+
+def test_ate_across_a_gap_reports_what_accumulated_outside():
+    from star.eval import ate
+    traj = _wandering_traj()
+    gt_t, gt_p = _gt_of(traj, np.zeros(3))
+    hole = (gt_t > 120.0) & (gt_t < 140.0)                   # out of the tracked volume for 20 s
+    gt_t, gt_p = gt_t[~hole], gt_p[~hole]
+    assert ate.across_gap(traj, gt_t, gt_p)["rmse_after"] < 1e-3
+    assert ate.across_gap(traj, gt_t, gt_p, min_gap=30.0) is None
+    t, p, q = traj
+    p = p + np.where(t[:, None] > 130.0, [0.3, 0.0, 0.0], 0.0)   # the estimate slips by 0.3 m while outside
+    g = ate.across_gap((t, p, q), gt_t, gt_p)
+    assert g["gap_s"] == pytest.approx(20.0, abs=0.02) and g["rmse_before"] < 1e-3
+    assert g["rmse_after"] == pytest.approx(0.3, abs=2e-3) and g["first_after"] == pytest.approx(0.3, abs=2e-3)
+    assert 0.05 < ate.ate((t, p, q), gt_t, gt_p)["rmse"] < 0.3   # one fit to everything spreads it

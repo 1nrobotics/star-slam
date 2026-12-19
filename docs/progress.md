@@ -160,6 +160,9 @@
   - `docs/system.md`、`docs/design.md`、`docs/routes.md`、README、`docs/results/star_slam.md`、`docs/results/comparison.md`：lightning-lm 一项改成「不集成进系统，只用来对比；探查做了，正式的对比运行没做」
   - `docs/licenses.md` 加一行：不放进仓库，只在对比评估时克隆固定 commit
   - 探查用的临时镜像和驱动没有进仓库，这些数字现在不能从仓库复现
+- 「把 lightning-lm 对比结论简化后更新到 pr 上，然后把现在做的试验总结成一个 15 秒 teaser 宣传视频」
+  - PR #7 的描述加了一节「和 lightning-lm 的对比（探查数字）」：一张 6 行的表和 4 条结论，没有新的运行
+  - 视频 `star-slam-teaser.mp4`（5 个画面，15.0 s，1920×1080，无配音）：由运行输出和报告里的数字渲染，不是屏幕录像；在 release `media` 的附件里，来源说明在 README。RTK-SLAM 用了 4 次 `lio` 运行的地图和轨迹；TudoRun 和 lightning-lm 只画了数字
 - 没解决 / 要问的：
   - `docs/lightning_lm_notes.md` 第 7 节的 6 件事（对比用的镜像和驱动放在哪、成功率的定义、高度过滤、空扫描、取哪条轨迹、离线对 1×），定了才能做正式的对比运行
   - stadtgarten_seq1 的漂移、30 Hz 开头跑飞、回环认错的原因都没有查

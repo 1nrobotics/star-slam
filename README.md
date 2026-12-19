@@ -10,6 +10,13 @@
 两个算法都是原样封装，不改上游代码。
 一条命令在公开数据集上运行一个方法，并用全站仪检查点和 RTK 评测精度。
 
+15 秒预告视频：[`star-slam-teaser.mp4`](https://github.com/1nrobotics/star-slam/releases/download/media/star-slam-teaser.mp4)（不进仓库，在 release `media` 的附件里）。画面由运行输出和结果报告里的数字渲染，**不是屏幕录像**：
+
+- RTK-SLAM 的四格回放来自 `lio_construction_seq2_20261215d`、`lio_construction_seq1_20261215`、`lio_stadtgarten_seq2_20261215c`、`lio_stadtgarten_seq1_idle_20261215` 的 `map.pcd`、`eval/traj_base_enu_rtk.tum` 和 `eval/checkpoints.csv`（RTK-SLAM 数据集，CC BY 4.0；画面是我们对数据的处理结果）。
+- TudoRun 只画了 [docs/results/tudorun.md](docs/results/tudorun.md) 里的数字，没有渲染它的点云、轨迹或真值（数据集是 AGPL-3.0，范围没有确认）。
+- lightning-lm 的柱子是 [docs/lightning_lm_notes.md](docs/lightning_lm_notes.md) 里的探查数字（前端，上游默认参数，各跑 1 次，不是正式结果）；FAST-LIO2 有多次运行的取最大值。
+- 1920×1080，1.4 MB，sha256 开头 `7fe98ab0f44a89bc`。渲染脚本是一次性的，不在仓库里。
+
 | 文档 | 内容 |
 |---|---|
 | [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、已知限制 |

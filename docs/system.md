@@ -16,7 +16,7 @@
 | 回环 + 位姿图 | 已验证（construction_seq2 接受了 14 个回环） |
 | 全局 BA | 已验证（两条序列的最终轨迹都比实时轨迹准） |
 | 保存地图、多会话、重定位 | 上游有这个功能，**没有测** |
-| 对标 lightning-lm | 没有做 |
+| 对标 lightning-lm | 没有做。核实和探查数字（不是正式结果）在 [lightning_lm_notes.md](lightning_lm_notes.md)，等确认 |
 
 ## 2. 总览
 

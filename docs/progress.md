@@ -147,3 +147,16 @@
   - 同样长的 IMU 空档，为什么 4 处跳、4 处不跳，没有查清（看到的是：跳的 4 处，空档开始时 `lio` 的那一步是 0.24–0.28 m / 0.1 s；不跳的 4 处是 0.21、0.08、0.04、0.02 m。只是对照，没有做实验）
   - 2026-12-17 留下的问题没有变化
 
+## 2026-12-19
+
+- 「推送，然后用 lightning-lm 运行同样的数据集对比成功率和误差，也和 voxel slam 对比重置」
+  - 推送：`feature/tudorun` 到 `6a7c853`
+  - lightning-lm（`89d6347`，没有许可证）：核实了能不改代码、只用 CPU 编译（Humble，`-DENABLE_3DGS=OFF`）；它自己只输出关键帧轨迹，所以临时写了一个把它当库调用的驱动取逐扫描位姿，smoke 上驱动的关键帧和上游离线程序的输出逐字节相同；同一输入跑 3 次输出相同
+  - 探查运行（临时镜像和临时驱动，都在仓库外，**不是正式结果**）：smoke、4 条 RTK-SLAM、TudoRun01–08 的 10 Hz 和 30 Hz，各两种配置（上游默认的高度过滤 / 放开），每个跑一次。数字、和 FAST-LIO2 / Voxel-SLAM 已有结果的并排、和 Voxel-SLAM 重置次数的对比都在 `docs/lightning_lm_notes.md`
+  - 看到的：stadtgarten_seq2 上上游对空的雷达消息崩溃（它自己的离线程序也是）；stadtgarten_seq1 上前端漂到约 4 m，这条的交叉验证是 MISMATCH（1.75–2.27 mm），阈值没有动；TudoRun 30 Hz 的 01、02 开头跑飞；TudoRun 上回环让 16 格里 15 格变差
+- 仓库里只加了文档（`docs/lightning_lm_notes.md`，`docs/system.md` 和 README 各一行）。没有加代码、镜像、配置。`pytest` 63 通过。没有 `star build`、没有跑 smoke 和验收序列：没有动 `docker/`、`ros/`、`configs/`、`patches/`、submodule 和评测逻辑
+- 没解决 / 要问的：
+  - `docs/lightning_lm_notes.md` 第 7 节的 7 个问题（成功率的定义、高度过滤、空扫描、取哪条轨迹、许可证、离线对 1×、固定的 commit），确认后才做集成和正式运行
+  - stadtgarten_seq1 的漂移、30 Hz 开头跑飞、回环认错的原因都没有查
+  - 2026-12-17 留下的问题没有变化
+

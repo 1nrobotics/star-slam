@@ -1,8 +1,8 @@
-# lightning-lm 对标：核实结果、探查数字和计划
+# lightning-lm 对标：核实结果和探查数字
 
-写于 2026-12-19。状态：**等确认**（第 7 节）。仓库里还没有任何 lightning-lm 的代码、镜像或配置。
+写于 2026-12-19。状态：**2026-12-19 决定不集成进系统，仍作为对标方法用于对比评估**（第 7 节）。仓库里没有 lightning-lm 的代码、镜像或配置。
 
-第 3–5 节的数字是**探查数字，不是正式结果**：用的是临时镜像和临时写的驱动程序（都在仓库外），运行目录不是 `star run` 产生的，追不到一个 star-slam commit。确认第 7 节之后按第 6 节重做一遍，才算结果。
+第 3–5 节的数字是**探查数字，不是正式结果**：用的是临时镜像和临时写的驱动程序（都在仓库外），运行目录不是 `star run` 产生的，追不到一个 star-slam commit。正式的对比运行还没有做。
 
 核实对象：https://github.com/gaoxiang12/lightning-lm ，commit `89d634776215299449e33ae35909f62280d140cc`（2026-12-19 的 HEAD）。ROS2 Humble。**没有 LICENSE 文件**，`package.xml` 里是 `TODO: License declaration`。
 
@@ -42,7 +42,7 @@
 | TudoRun04，10 Hz | 1867 → 2647 | 742 → 954 |
 | TudoRun04，30 Hz | 622 → 882 | 549 → 672 |
 
-下面两种都跑了：「默认」= 上面那张表，`height_min` 不动；「放开」= 另外把 `height_min` 改成 −10.0（`[star]`）。别的参数（`point_filter_num 4`、体素 0.5、`max_iteration 4`、回环的全部参数）都是上游默认。
+两种都跑了：「默认」= 上面那张表，`height_min` 不动；「放开」= 另外把 `height_min` 改成 −10.0（`[star]`）。别的参数（`point_filter_num 4`、体素 0.5、`max_iteration 4`、回环的全部参数）都是上游默认。
 
 ## 3. 探查数字：RTK-SLAM
 
@@ -129,33 +129,33 @@
 - lightning-lm 在 Voxel-SLAM 重置最多的那些数据上（stadtgarten_seq2 开头、TudoRun 30 Hz 的 01–03）不重置，从头到尾都有位姿，但开头的位姿是错的：smoke 默认配置开头跳 0.2–0.7 m；TudoRun 30 Hz 的 01 开头升了 5.4 m、02 跑出去约 60 m，03 没有这个现象。
 - Voxel-SLAM 30 Hz 的「实时」一栏里 01–03 的大误差（0.071、0.645、0.442 m）也是重置造成的（重置前后是两段轨迹），最终轨迹把它们接上了；lightning-lm 的回环没有把开头跑飞的那段拉回来。
 
-## 6. 计划（确认后再做）
+## 6. 成功率（暂定的门槛）
 
-1. `docker/lightning_lm/Dockerfile`：单独的 Humble 镜像（[design.md](design.md) 里定过的）。构建时 `git clone` lightning-lm 并检出固定 commit `89d6347`，不进仓库、不做 submodule（没有许可证的上游的规则）。`-DENABLE_3DGS=OFF`。`star build lightning_lm`。
-2. 驱动程序：我们自己的代码，在 `docker/lightning_lm/` 下，叫 `star_slam_lightning_driver`。在镜像里对着上游的库编译。上游文件不改，不需要 `patches/`。
-3. `configs/lightning_lm/mid360.yaml`、`tudorun_mid360.yaml`：每个参数标来源。
-4. `star/methods/lightning_lm.py` + `star run lightning_lm --seq … | --bag …`：ROS1 bag 先用 `star convert` 转成 db3（临时目录），db3 直接用。运行目录和别的方法一样：`traj_imu.tum`、`traj_final.tum`、`meta.json`（上游 commit、镜像 id、配置、star commit）、日志。宿主机代码不依赖 ROS。
-5. 测试（`pytest`）、`docs/licenses.md` 加一行、`docs/system.md` / README / `skills/sequence-eval` 更新。
-6. 正式运行：smoke + 4 条 RTK-SLAM（`star eval`，交叉验证）+ TudoRun01–08 的 10 Hz 和 30 Hz。写 `docs/results/lightning_lm.md`：成功率、误差、重置对比，每个数带运行名。
-7. 不动 ROS1 镜像、`ros/star_slam`、现有配置和补丁，所以两条验收序列在另外两种方法上不用重跑。
+仓库里没有定义过「成功率」，之前只是把 TudoRun08 上 `lio` 的 1.04 m 叫作失败。下表用的是一个暂定的门槛：一次运行算成功 = 程序正常结束 **且** RTK-SLAM 对齐 B RMSE ≤ 1 m、TudoRun RMSE ≤ 0.5 m。这个门槛没有确认过，**换门槛数字会变**（TudoRun 上 0.2–0.7 m 之间有好几格）。lightning-lm 的两栏按第 3、4 节的探查数字数。
 
-## 7. 需要确认
+| 数据 | FAST-LIO2 | Voxel-SLAM 最终 | lightning-lm 前端（默认 / 放开） | lightning-lm 回环后（默认 / 放开） |
+|---|---|---|---|---|
+| RTK-SLAM 4 条，原样 | 4 / 4 | 4 / 4 | 2 / 4，2 / 4 | 2 / 4，2 / 4 |
+| RTK-SLAM 4 条，驱动跳过空扫描 | — | — | 3 / 4，3 / 4 | 3 / 4，2 / 4 |
+| TudoRun 8 条，10 Hz | 7 / 8 | 8 / 8 | 7 / 8，8 / 8 | 5 / 8，6 / 8 |
+| TudoRun 8 条，30 Hz | 7 / 8 | 8 / 8 | 4 / 8，5 / 8 | 3 / 8，4 / 8 |
 
-1. **「成功率」怎么算。** 仓库里没有定义过，之前只是把 TudoRun08 上 `lio` 的 1.04 m 叫作失败。建议：一次运行算成功 = 程序正常结束 **且** 误差不超过门槛；门槛建议 RTK-SLAM 对齐 B RMSE ≤ 1 m，TudoRun RMSE ≤ 0.5 m。按这个门槛、按探查数字数出来是下面这样，**换门槛会变**（TudoRun 上 0.2–0.7 m 之间有好几格）：
+## 7. 决定，和还没定的
 
-   | 数据 | FAST-LIO2 | Voxel-SLAM 最终 | lightning-lm 前端（默认 / 放开） | lightning-lm 回环后（默认 / 放开） |
-   |---|---|---|---|---|
-   | RTK-SLAM 4 条，原样 | 4 / 4 | 4 / 4 | 2 / 4，2 / 4 | 2 / 4，2 / 4 |
-   | RTK-SLAM 4 条，驱动跳过空扫描 | — | — | 3 / 4，3 / 4 | 3 / 4，2 / 4 |
-   | TudoRun 8 条，10 Hz | 7 / 8 | 8 / 8 | 7 / 8，8 / 8 | 5 / 8，6 / 8 |
-   | TudoRun 8 条，30 Hz | 7 / 8 | 8 / 8 | 4 / 8，5 / 8 | 3 / 8，4 / 8 |
+2026-12-19 决定：**lightning-lm 不集成进系统，仍然作为对标方法用于对比评估。**
 
-2. **高度过滤用哪个。** 上游默认（0.5 m 以上）、放开（−10 m），还是两个都报？建议两个都报，以上游默认为主：改了才好是我们调的参，要写明。
-3. **空扫描。** stadtgarten_seq2 原样喂进去上游就崩溃。正式结果里记「崩溃」，同时另列「驱动跳过空扫描」的数，可以吗？
-4. **取哪条轨迹和别人比。** 前端（`traj_imu.tum`）和回环后（`traj_final.tum`）都报，可以吗？回环用上游默认参数，不调。
-5. **许可证。** lightning-lm 没有许可证（默认保留所有权利）。计划是：不放进仓库，构建镜像时克隆固定 commit；我们的驱动源码进仓库（它 `#include` 上游的头文件、链接上游的库，但不含上游的代码）；镜像不分发。这样可以吗？
-6. **离线尽快处理 对 1× 实时回放。** lightning-lm 用它自己的离线方式跑（确定性，几十秒一条），另外两种方法是 1× 回放。报告里写明，不另做 1× 的 lightning-lm 运行，可以吗？
-7. commit 固定在 `89d6347`（今天的 HEAD），可以吗？
+- 不集成：它不是 star-slam 的一种模式，不进系统的镜像、`ros/star_slam` 和启动文件。系统的两种模式还是 `lio`（FAST-LIO2）和 `slam`（Voxel-SLAM）。
+- 对比评估：用同样的数据、同样的评测（`star eval`、`python -m star.eval.ate`）和它比。目前做到的是这份文档里的探查数字：每个跑一次，除了高度过滤的两种取法（第 2 节），参数都是上游默认、没有调过，运行追不到 star-slam 的 commit。引用时要这样写明。
+- 探查用的临时镜像和驱动程序没有进仓库，所以这些数字现在**不能从仓库复现**。
+
+要把探查数字变成正式的对比结果，先要定这些（都没有定）：
+
+1. 对比用的工具放在哪：按第 1、2 节的做法需要一个单独的 Humble 镜像（构建时克隆固定 commit `89d6347`，不进仓库）和我们自己写的取逐扫描位姿的驱动。它们只用于对比，不属于系统；放不放进仓库、放在哪个目录没有定。
+2. 「成功率」的定义（第 6 节的门槛是暂定的）。
+3. 高度过滤用上游默认、放开，还是两个都报。
+4. stadtgarten_seq2 的空扫描：记「崩溃」，还是在驱动里跳过，还是两个都列。
+5. 取前端（`traj_imu.tum`）还是回环后（`traj_final.tum`）的轨迹，还是都报。
+6. 它是离线尽快处理，另外两种方法是 1× 实时回放，要不要另做 1× 的运行。
 
 ## 8. 没做的、没核实的
 

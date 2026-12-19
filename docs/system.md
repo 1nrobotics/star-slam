@@ -16,7 +16,7 @@
 | 回环 + 位姿图 | 已验证（construction_seq2 接受了 14 个回环） |
 | 全局 BA | 已验证（两条序列的最终轨迹都比实时轨迹准） |
 | 保存地图、多会话、重定位 | 上游有这个功能，**没有测** |
-| 对标 lightning-lm | 没有做。核实和探查数字（不是正式结果）在 [lightning_lm_notes.md](lightning_lm_notes.md)，等确认 |
+| 对标 lightning-lm | 不集成进系统，只用来对比评估（2026-12-19 决定）。做了探查运行，数字（不是正式结果）在 [lightning_lm_notes.md](lightning_lm_notes.md)；正式的对比运行没有做 |
 
 ## 2. 总览
 
@@ -189,6 +189,6 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 0. **真机实验**：说明写好了（[real_robot.md](real_robot.md)），只用 bag 排演过，没有接过传感器。
 1. **地图复用**：做了（`star run slam --map`，[map_reuse.md](map_reuse.md)，结果在 [results/comparison.md](results/comparison.md)）。Voxel-SLAM 只有多会话建图，没有只定位。
 2. **另外两条序列**：construction_seq1、stadtgarten_seq1 各跑了（[results/comparison.md](results/comparison.md)）；每个设置跑满 3 次还没做。
-3. **lightning-lm 对标**：单独的 ROS2 镜像，用同一套评测。
+3. **lightning-lm 对标**：它不集成进系统，只用来对比评估（2026-12-19 决定）。探查运行做了，数字在 [lightning_lm_notes.md](lightning_lm_notes.md)，不是正式结果；正式的对比运行之前要定的事在那份文档第 7 节。
 4. **stadtgarten_seq2 初始化问题**的原因：查了（[voxel_slam_issues.md](voxel_slam_issues.md)）。剩下的是要不要动门槛。
 5. R2 已经做了（第 7a 节）：没有达到 Voxel-SLAM 的水平，也没有超过 FAST-LIO2。要不要继续，取决于是否接受改 FAST-LIO2（路线 R3，双向耦合），或者查清局部 BA 变差的原因。

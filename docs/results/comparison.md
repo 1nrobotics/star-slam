@@ -335,7 +335,7 @@ RTK 固定解在检查点上的误差（杆臂方向借用对齐后的 SLAM 姿�
 - **没有「只定位」**：上游没有，我们也没有做。要做的话是新功能（固定旧地图、只估计位姿），需要先写计划。
 - **跳变的原因是推断**（第 4.4 节），没有做对照实验。stadtgarten_seq1 不带地图时的两处跳变没有查。
 - **stadtgarten_seq1 上 `slam` 为什么比 `lio` 差**，没有查。
-- `star_slam`、HBA 没有在 construction_seq1、stadtgarten_seq1 上跑，也没有重跑；lightning-lm 的对标没有做。
+- `star_slam`、HBA 没有在 construction_seq1、stadtgarten_seq1 上跑，也没有重跑；lightning-lm 的对标：只有探查数字（[lightning_lm_notes.md](../lightning_lm_notes.md)），不是正式结果；正式的对比运行没有做。
 - 都是数据集回放，没有在真机上跑过。
 
 ## 11. 复现

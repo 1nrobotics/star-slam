@@ -155,8 +155,12 @@
   - 探查运行（临时镜像和临时驱动，都在仓库外，**不是正式结果**）：smoke、4 条 RTK-SLAM、TudoRun01–08 的 10 Hz 和 30 Hz，各两种配置（上游默认的高度过滤 / 放开），每个跑一次。数字、和 FAST-LIO2 / Voxel-SLAM 已有结果的并排、和 Voxel-SLAM 重置次数的对比都在 `docs/lightning_lm_notes.md`
   - 看到的：stadtgarten_seq2 上上游对空的雷达消息崩溃（它自己的离线程序也是）；stadtgarten_seq1 上前端漂到约 4 m，这条的交叉验证是 MISMATCH（1.75–2.27 mm），阈值没有动；TudoRun 30 Hz 的 01、02 开头跑飞；TudoRun 上回环让 16 格里 15 格变差
 - 仓库里只加了文档（`docs/lightning_lm_notes.md`，`docs/system.md` 和 README 各一行）。没有加代码、镜像、配置。`pytest` 63 通过。没有 `star build`、没有跑 smoke 和验收序列：没有动 `docker/`、`ros/`、`configs/`、`patches/`、submodule 和评测逻辑
+- 「不集成 lightning-lm，更新文档」，之后补充「lightning_lm 还用来对比评估」：lightning-lm **不集成进系统，仍然作为对标方法用于对比评估**
+  - `docs/lightning_lm_notes.md`：去掉集成计划，写明这个决定；探查数字、重置对比、成功率的表（门槛是暂定的）留下；第 7 节列出正式对比运行之前要定的 6 件事
+  - `docs/system.md`、`docs/design.md`、`docs/routes.md`、README、`docs/results/star_slam.md`、`docs/results/comparison.md`：lightning-lm 一项改成「不集成进系统，只用来对比；探查做了，正式的对比运行没做」
+  - `docs/licenses.md` 加一行：不放进仓库，只在对比评估时克隆固定 commit
+  - 探查用的临时镜像和驱动没有进仓库，这些数字现在不能从仓库复现
 - 没解决 / 要问的：
-  - `docs/lightning_lm_notes.md` 第 7 节的 7 个问题（成功率的定义、高度过滤、空扫描、取哪条轨迹、许可证、离线对 1×、固定的 commit），确认后才做集成和正式运行
+  - `docs/lightning_lm_notes.md` 第 7 节的 6 件事（对比用的镜像和驱动放在哪、成功率的定义、高度过滤、空扫描、取哪条轨迹、离线对 1×），定了才能做正式的对比运行
   - stadtgarten_seq1 的漂移、30 Hz 开头跑飞、回环认错的原因都没有查
   - 2026-12-17 留下的问题没有变化
-

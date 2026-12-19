@@ -16,6 +16,7 @@
 | [docs/modes.md](docs/modes.md) | 两种模式的差别、统一接口（话题、TF、服务） |
 | [docs/real_robot.md](docs/real_robot.md) | 真机实验说明（只用 bag 排演过，没有接过传感器） |
 | [docs/results/tudorun.md](docs/results/tudorun.md) | 四足机器人上的 Mid-360 公开数据（TudoRun，动捕真值）上两种模式的结果 |
+| [docs/results/lio_summary.md](docs/results/lio_summary.md) | `lio` 模式（FAST-LIO2）在全部跑过的数据上的结果汇总，和讲解视频的链接 |
 | [docs/results/comparison.md](docs/results/comparison.md) | 各模式在四条序列上的精度对比，包括带旧地图定位 |
 | [docs/voxel_slam_issues.md](docs/voxel_slam_issues.md) | Voxel-SLAM 的问题：反复初始化、中途重置、不闭环 |
 | [docs/map_reuse.md](docs/map_reuse.md) | 先建图、再在图里定位：Voxel-SLAM 能做到什么，怎么用，怎么评测 |

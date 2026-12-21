@@ -20,3 +20,21 @@
 - 第 7 步：CI 配置已写好（`.github/workflows/ci.yml`），**还没在 GitHub 上跑过**，等确定推送到哪个仓库
 - 核实了几项数据问题：IMU 时间戳回退其实不存在；GT 高程是 DHHN2016（用 GCG2016 换算）；status 4 是 RTK 固定解；stadtgarten_seq2 的 IMU 比 LiDAR 早结束 58 s
 - 单元测试 35 个，全部通过
+
+## 2026-12-12
+- 代码推送到 `1nrobotics/star-slam`。gh 令牌没有 `workflow` 权限，所以远端 main 不含 `.github/workflows/ci.yml`；CI 仍然**没在 GitHub 上跑过**
+- 重新跑了一次 smoke 片段（run `demo_live`），结果与上次一致；做了三个视频，放在 release `media` 的附件里（不进仓库），说明见 `docs/results/phase1.md`
+
+## 2026-12-13
+- 视频移出仓库：三个视频改放 release `media` 的附件，文档用链接，`.gitignore` 排除视频文件。带视频的 PR #1 关闭，分支删除
+- 新增 `AGENTS.md`（规则）和 `skills/`（第一个指南 `sequence-eval`），做法参照 star-nav
+- 新增 `docs/design.md`：star-slam 作为 star-nav 定位部分的整体设计，**提案，等确认**；里面第 7 节有 6 个待定问题
+- 决定保持 ROS1，不迁 ROS2。lightning-lm 对比时单独用 ROS2 镜像
+- 范围确认：本仓库目标是完整的定位系统，只用公开数据集，暂不接 star-nav；顺序是 FAST-LIO2 → BALM → lightning-lm
+- 写了 `docs/balm_notes.md`（**等确认**）：BALM 的示例程序把所有帧放进一个稠密窗口，两条验收序列（5870 / 8631 帧）内存放不下；它也不输出优化后的位姿。提出三种做法，推荐改用同实验室的 HBA
+
+## 2026-12-14
+- 方向调整：仓库目标是自己的定位系统 `star_slam`（FAST-LIO2 + BALM，结构类似 ORB-SLAM），lightning-lm 只作对标；主程序不沿用上游 `benchmark_*` 的命名
+- 写了 `docs/system.md`（**等确认**）：调研了港大把 BALM 接到里程计上的三种方式（BALM 第一版的后端、离线 HBA、Voxel-SLAM），核心难点是 FAST-LIO2 的地图不能被后端修正，只能单向耦合；提出三条路线和分步计划
+- 实测重访情况：construction_seq2 有 35% 的位姿属于重访，stadtgarten_seq2 只有 2%
+- README 和 AGENTS.md 按新定位改写；GitHub 仓库描述已设置。仓库结构的调整还没做，等路线确认

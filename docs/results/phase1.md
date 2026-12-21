@@ -25,3 +25,14 @@ construction_seq2 按环境分组：
 | B | 0.057 | 0.030 | 0.045 |
 
 在室内段，对齐 A 的误差约为对齐 B 的 2 倍。原因是 RTK 固定解只在室外段有，室内超过 400 s 的漂移只能靠刚体变换外推过去；而对齐 B 直接用室内检查点约束。
+
+## 视频
+
+视频不进仓库，放在 GitHub release [`media`](https://github.com/1nrobotics/star-slam/releases/tag/media) 的附件里。
+
+- [`star-slam-demo.mp4`](https://github.com/1nrobotics/star-slam/releases/download/media/star-slam-demo.mp4)：95 s 的简短演示。先是仓库介绍和流程，然后是两条验收序列的加速重放（construction_seq2 20 倍速、stadtgarten_seq2 30 倍速），最后是汇总表。
+  重放画面由 2026-12-11 那两次验收运行自己的输出渲染，**不是屏幕录像**。
+- [`star-slam-live-smoke.mp4`](https://github.com/1nrobotics/star-slam/releases/download/media/star-slam-live-smoke.mp4)：`star run fast_lio --seq smoke` 的 1 倍速重放（145 s）。
+  画面由 2026-12-12 那次运行（run `demo_live`）自己的输出渲染：逐帧点云、位姿、FAST_LIO 耗时日志和资源采样，**不是屏幕录像**。
+  这次运行的结果：1423 / 1428 帧位姿，3/3 检查点，对齐 A 0.070 m，对齐 B 0.046 m，单帧 p50 / p99 7.8 / 11.4 ms，CPU 48%，内存峰值 214 MB；与官方脚本的 SE3 差值 0.15 mm。
+- [`star-slam-phase1.mp4`](https://github.com/1nrobotics/star-slam/releases/download/media/star-slam-phase1.mp4)：代码库结构和第一阶段结果的讲解（3 分钟，字幕讲解，无配音）。

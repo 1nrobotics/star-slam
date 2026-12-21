@@ -43,3 +43,21 @@
 - 发现：stadtgarten_seq2 后段的 RTK 固定解在两个检查点上偏 0.26 m 和 1.13 m；Voxel-SLAM 在这条序列开头重置 17 次
 - 文档：`docs/system.md`（系统设计，现状）、`docs/results/voxel_slam.md`（精度报告）；原来的路线调研改名为 `docs/routes.md`
 - 没做：地图复用和重定位的测试、lightning-lm 对标、另外两条序列
+- 「现在做 R2」：新增 `ros/star_slam`（GPL-2.0）：关键帧、BALM2 滑窗局部 BA（自己的 LM 循环）、回环（位姿邻近 + GICP）、iSAM2 位姿图；合成数据自检在镜像构建时运行。`star run star_slam`（`--replay` 只跑后端）、`star refine hba`（`--init` 选起始轨迹）。submodule 加了 BALM `5dc1bf9` 和 HBA `a0cdd47`
+- 结果（`docs/results/star_slam.md`）：**后端没有超过 FAST-LIO2**。默认配置最终轨迹 construction_seq2 0.043–0.047 m（同次运行的 FAST-LIO2 0.044–0.046），stadtgarten_seq2 0.228–0.235 m（0.218–0.219）；各 2 次 1 倍速运行，交叉验证全部 OK
+- 局部 BA 在回放消融里 8 种设置都没能在 stadtgarten_seq2 上不变差（0.288–0.416 m），默认关闭。原因只查清一部分：每步约 8 mm / 0.04° 的改动会累积
+- HBA 不稳定：stadtgarten_seq2 上起始位姿差 1 µm 量级，结果就在 0.118 和 0.428 m 之间变；8 个组合的范围是 0.107–0.801 m。construction_seq2 上 6 个组合都比 FAST-LIO2 差
+- FAST-LIO2 在机器负载高时跑出过 0.119 m（正常 0.046 m）；之后 1 倍速运行都在空闲机器上做
+- 没解决：局部 BA 变差的根本原因；STD 的许可证（README 和 LICENCE 矛盾），所以回环没用描述子；地图复用（S5）没做；单向耦合这个选择还没有得到确认（GPL-2.0 已在 12-14 确认）
+
+## 2026-12-15
+- `ros/star_slam` 用 GPL-2.0，已确认；`docs/licenses.md`、`docs/routes.md` 已改
+- 读了 Voxel-SLAM 里程计的源码，写成 `docs/voxel_slam_odometry.md`：每帧「迭代卡尔曼滤波配准 → 激光 + IMU 预积分滑窗 BA → 位姿和地图回写」，同一线程同步执行
+- 继续查局部 BA（`docs/results/star_slam.md` 第 3a 节）。两条验收序列上各回放 12 个变体，每个 1 次：
+  - 发现回放开头会漏 1–2 条消息，关键帧因此错开，同一配置两次结果差 0.005 m。已修（回放前等 2 秒），之后结果可重复。1 倍速完整运行不走这条路径，没改
+  - 主因是记忆太短：36% 的窗口只有一帧固定。固定的老帧加到 40 个，stadtgarten_seq2 从 0.389 降到 0.236 m（FAST-LIO2 0.219 m），接近但没超过
+  - 重力先验把倾斜和高度漂移减半，但对齐 B 基本不变
+  - 体素网格平移 0.5 m，stadtgarten_seq2 的结果就在 0.343 和 0.371 m 之间变：小于约 0.03 m 的差别不算数
+  - 没有一种设置明确好于 FAST-LIO2；局部 BA 保持关闭
+- 为诊断加了 4 个参数（`fixed_preceding`、`gravity_sigma`、`world_grid`、`grid_offset`），默认全关；自检加了重力先验和世界系网格两项
+- 没解决：construction_seq2 上固定帧越多越差（0.044 → 0.120 m；只固定窗口前面的帧时 0.097 → 0.139 m），原因没有验证；激光项权重过大只是推断，没做对照实验；1 倍速的 5 次运行里后端收到的里程计条数都和记录器一致，但两次运行之间差 1 条（5870 / 5871，8631 / 8632），是 FAST-LIO2 输出的条数不同还是两边都漏了，没有查

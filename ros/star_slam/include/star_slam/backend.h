@@ -1,0 +1,117 @@
+// star-slam back end. FAST-LIO2 (unmodified) does the tracking; this class turns its
+// per-scan output into keyframes, refines them in a sliding window (local mapping, BALM2),
+// closes loops on a keyframe pose graph, and provides the correction that turns FAST-LIO2's
+// odometry pose into the system's pose.
+//
+// The coupling is one way: nothing here feeds back into FAST-LIO2.
+//
+// Frames:
+//   odom frame   FAST-LIO2's world (camera_init)
+//   local frame  keyframe poses after local mapping (L). Starts equal to the odom frame.
+//   world frame  keyframe poses after pose-graph optimisation (G). Equal to the local frame
+//                until the first loop closure.
+#pragma once
+
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include "star_slam/local_ba.h"
+#include "star_slam/loop_closer.h"
+#include "star_slam/pose_graph.h"
+#include "star_slam/types.h"
+
+namespace star_slam {
+
+struct BackendParams {
+  int scans_per_keyframe = 10;
+  double keyframe_min_trans = 0.1;     // [m]   a group of scans that moved less than both
+  double keyframe_min_rot_deg = 5.0;   // [deg] thresholds joins the previous keyframe
+  double keyframe_downsample = 0.1;    // [m]
+  int window = 10;                     // keyframes in the local-mapping window (the oldest is fixed)
+  int fixed_neighbors = 10;            // older keyframes near the newest one, added as fixed
+  double neighbor_radius = 10.0;       // [m]
+  int fixed_preceding = 0;             // keyframes just before the window, added as fixed
+  bool enable_local_ba = true;
+  bool enable_loop = true;
+  LocalBaParams ba;
+  LoopParams loop;
+  PoseGraphParams graph;
+};
+
+class Backend {
+ public:
+  explicit Backend(const BackendParams &params);
+  ~Backend();
+
+  // One FAST-LIO2 scan: stamp, pose in the odom frame, cloud in the body frame.
+  // Returns the pose in the world frame with the correction known at this moment.
+  Pose add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud);
+
+  // Processes everything that is pending, puts all keyframes into the pose graph and writes
+  // scan_poses.txt, keyframes.txt, loops.txt and timing.csv into `out_dir`.
+  void finish(const std::string &out_dir);
+
+  int keyframes() const;
+  int loops_accepted() const;
+
+ private:
+  struct Scan {
+    double t;
+    Pose odom;
+    int kf;  // keyframe this scan belongs to (-1 until its group is closed)
+  };
+  struct Keyframe {
+    double t;
+    Pose odom;        // odom pose of the reference (first) scan
+    Pose local;       // L
+    Pose world;       // G, valid once in_graph
+    Cloud::Ptr cloud; // in the keyframe's body frame
+    bool in_graph = false;
+    int scans = 0;
+  };
+  struct LoopLog {
+    int from, to;
+    double wall_ms;
+    LoopResult r;
+  };
+  struct Timing {
+    int kf;
+    double stamp, queue_ms, ba_ms, loop_ms, total_ms;
+    LocalBaResult ba;
+    int window, fixed;
+  };
+
+  void close_group();                 // caller holds mu_
+  void worker();
+  void process(int k);
+  void finalize_until(int last);      // adds keyframes [graph_n_, last] to the pose graph
+  void try_loop(int f, Timing &tm);
+  Cloud::Ptr submap(int center, int lo, int hi) const;
+  void refresh_correction();
+
+  BackendParams prm_;
+  PoseGraph graph_;
+
+  mutable std::mutex mu_;             // guards scans_, group_*, queue_, correction_, stop_, busy_
+  std::condition_variable cv_, idle_cv_;
+  std::vector<Scan> scans_;
+  std::vector<int> group_scans_;
+  Cloud::Ptr group_cloud_;            // in the body frame of the group's first scan
+  std::deque<std::pair<int, double>> queue_;  // keyframe index, wall time when queued
+  Pose correction_ = Pose::Identity();        // world_T_odom for the newest processed keyframe
+  bool stop_ = false, busy_ = false;
+
+  // Owned by the worker thread; kfs_ is appended under mu_ by add_scan (deque: stable refs).
+  std::deque<Keyframe> kfs_;
+  int processed_ = 0;                 // keyframes that went through process()
+  int graph_n_ = 0;                   // keyframes in the pose graph
+  int loops_accepted_ = 0;
+  std::vector<LoopLog> loop_log_;
+  std::vector<Timing> timing_;
+  std::thread thread_;
+};
+
+}  // namespace star_slam

@@ -1,0 +1,264 @@
+// Self-test of the back-end modules on synthetic data. Run at image build time and by
+// `rosrun star_slam star_slam_selftest`; exits non-zero on failure.
+#include <cmath>
+#include <cstdio>
+#include <random>
+
+#include <pcl/common/transforms.h>
+
+#include "star_slam/backend.h"
+#include "star_slam/local_ba.h"
+#include "star_slam/loop_closer.h"
+#include "star_slam/pose_graph.h"
+
+using namespace star_slam;
+
+static int failures = 0;
+#define CHECK(cond, ...)                                  \
+  do {                                                    \
+    const bool ok_ = (cond);                              \
+    printf("%s  ", ok_ ? "ok  " : "FAIL");                \
+    printf(__VA_ARGS__);                                  \
+    printf("\n");                                         \
+    if (!ok_) failures++;                                 \
+  } while (0)
+
+static std::mt19937 rng(1);
+
+// Points on the inside of a 12 x 8 x 3 m room with two pillars, seen from `T` (world_T_body),
+// returned in the body frame with `noise` m of Gaussian noise.
+static Cloud::Ptr room_scan(const Pose &T, int n, double noise) {
+  std::uniform_real_distribution<double> uni(0, 1);
+  std::normal_distribution<double> gauss(0, noise);
+  Cloud world;
+  for (int i = 0; i < n; i++) {
+    const double a = uni(rng), b = uni(rng);
+    Eigen::Vector3d p;
+    switch (i % 8) {
+      case 0: p = {12 * a, 8 * b, 0}; break;
+      case 1: p = {12 * a, 8 * b, 3}; break;
+      case 2: p = {12 * a, 0, 3 * b}; break;
+      case 3: p = {12 * a, 8, 3 * b}; break;
+      case 4: p = {0, 8 * a, 3 * b}; break;
+      case 5: p = {12, 8 * a, 3 * b}; break;
+      case 6: p = {4 + a, 3, 3 * b}; break;   // pillar faces
+      default: p = {8, 4 + a, 3 * b}; break;
+    }
+    p += Eigen::Vector3d(gauss(rng), gauss(rng), gauss(rng));
+    world.push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+  }
+  Cloud::Ptr body(new Cloud);
+  pcl::transformPointCloud(world, *body, T.inverse().matrix().cast<float>());
+  return body;
+}
+
+static Pose pose(double x, double y, double z, double yaw_deg, double pitch_deg = 0) {
+  Pose T = Pose::Identity();
+  T.linear() = (Eigen::AngleAxisd(yaw_deg * M_PI / 180, Eigen::Vector3d::UnitZ()) *
+                Eigen::AngleAxisd(pitch_deg * M_PI / 180, Eigen::Vector3d::UnitY())).toRotationMatrix();
+  T.translation() = Eigen::Vector3d(x, y, z);
+  return T;
+}
+
+static void error(const Pose &a, const Pose &b, double &trans, double &rot_deg) {
+  const Pose d = a.inverse() * b;
+  trans = d.translation().norm();
+  rot_deg = Eigen::AngleAxisd(d.linear()).angle() * 180 / M_PI;
+}
+
+static void test_local_ba() {
+  const int n = 8;
+  PoseVec truth, noisy;
+  std::vector<Cloud::ConstPtr> clouds;
+  std::normal_distribution<double> g(0, 1);
+  for (int i = 0; i < n; i++) {
+    truth.push_back(pose(2 + i, 2 + 0.4 * i, 1.2 + 0.05 * i, 20 * i, 3 * i));
+    clouds.push_back(room_scan(truth[i], 12000, 0.01));
+    Pose e = pose(0.03 * g(rng), 0.03 * g(rng), 0.03 * g(rng), 0.5 * g(rng), 0.5 * g(rng));
+    noisy.push_back(i < 2 ? truth[i] : normalized(truth[i] * e));
+  }
+  LocalBaParams prm;
+  double worst_t = 0, worst_r = 0, t, r;
+
+  // 1. no prior, two fixed poses: BA alone recovers the perturbed poses. The plane voxels are
+  //    cut with the poses given, so one call does not fully converge; the back end re-optimises
+  //    every keyframe in several consecutive windows, imitated here by repeated calls.
+  PoseVec est = noisy;
+  LocalBaResult res = local_ba(clouds, est, 2, PoseVec(), prm);
+  const LocalBaResult first = res;
+  for (int pass = 1; pass < 4; pass++) res = local_ba(clouds, est, 2, PoseVec(), prm);
+  for (int i = 2; i < n; i++) {
+    error(truth[i], est[i], t, r);
+    worst_t = std::max(worst_t, t);
+    worst_r = std::max(worst_r, r);
+  }
+  CHECK(first.optimized && worst_t < 0.005 && worst_r < 0.1,
+        "local BA recovers 3 cm / 0.5 deg perturbations in 4 passes: worst %.4f m %.4f deg, planes %d -> %d",
+        worst_t, worst_r, first.planes, res.planes);
+  CHECK(std::fabs(first.mean_gain_ratio - 1) < 0.2, "BA step matches its quadratic model (gain ratio %.3f)",
+        first.mean_gain_ratio);
+  CHECK(res.point_sigma < first.point_sigma && res.point_sigma < 0.02,
+        "point sigma %.4f -> %.4f m (simulated 0.01)", first.point_sigma, res.point_sigma);
+
+  // 2. with the prior from the true relative poses the result stays as good and the gain ratio
+  //    stays near 1 (checks the prior's Jacobian against its residual).
+  est = noisy;
+  prm.odom_sigma_rot = 0.001;
+  prm.odom_sigma_trans = 0.01;
+  for (int pass = 0; pass < 4; pass++) res = local_ba(clouds, est, 2, truth, prm);
+  worst_t = worst_r = 0;
+  for (int i = 2; i < n; i++) {
+    error(truth[i], est[i], t, r);
+    worst_t = std::max(worst_t, t);
+    worst_r = std::max(worst_r, r);
+  }
+  CHECK(res.optimized && worst_t < 0.005 && worst_r < 0.1 && std::fabs(res.mean_gain_ratio - 1) < 0.2,
+        "local BA with odometry prior: worst %.4f m %.4f deg, gain ratio %.3f", worst_t, worst_r, res.mean_gain_ratio);
+
+  // 3. a very strong prior from the noisy poses keeps them where they are.
+  est = noisy;
+  prm.odom_sigma_rot = 1e-7;
+  prm.odom_sigma_trans = 1e-6;
+  res = local_ba(clouds, est, 2, noisy, prm);
+  worst_t = 0;
+  for (int i = 2; i < n; i++) {
+    error(noisy[i], est[i], t, r);
+    worst_t = std::max(worst_t, t);
+  }
+  CHECK(worst_t < 1e-3, "a strong prior holds the poses (moved %.5f m)", worst_t);
+
+  // 3a. gravity prior from the true attitudes: result as good, gain ratio near 1 (checks its
+  //     Jacobian); a very strong one from the noisy attitudes holds their roll and pitch.
+  const auto tilt_deg = [](const Pose &a, const Pose &b) {
+    const Eigen::Vector3d z = Eigen::Vector3d::UnitZ();
+    return std::acos(std::min(1.0, (a.linear().transpose() * z).dot(b.linear().transpose() * z))) * 180 / M_PI;
+  };
+  LocalBaParams grav;
+  grav.gravity_sigma = 0.002;
+  est = noisy;
+  for (int pass = 0; pass < 4; pass++) res = local_ba(clouds, est, 2, truth, grav);
+  worst_t = worst_r = 0;
+  for (int i = 2; i < n; i++) {
+    error(truth[i], est[i], t, r);
+    worst_t = std::max(worst_t, t);
+    worst_r = std::max(worst_r, r);
+  }
+  CHECK(res.optimized && worst_t < 0.005 && worst_r < 0.1 && std::fabs(res.mean_gain_ratio - 1) < 0.2,
+        "local BA with gravity prior: worst %.4f m %.4f deg, gain ratio %.3f", worst_t, worst_r, res.mean_gain_ratio);
+  grav.gravity_sigma = 1e-7;
+  est = noisy;
+  res = local_ba(clouds, est, 2, noisy, grav);
+  double worst_tilt = 0, noisy_tilt = 0;
+  for (int i = 2; i < n; i++) {
+    worst_tilt = std::max(worst_tilt, tilt_deg(noisy[i], est[i]));
+    noisy_tilt = std::max(noisy_tilt, tilt_deg(noisy[i], truth[i]));
+  }
+  CHECK(worst_tilt < 0.01 && noisy_tilt > 0.1, "a strong gravity prior holds roll and pitch (moved %.4f deg, "
+        "noisy input is %.3f deg off)", worst_tilt, noisy_tilt);
+
+  // 3b. voxel grid fixed in the world frame, also when shifted: same result as test 1.
+  for (double offset : {0.0, 0.37}) {
+    LocalBaParams wg;
+    wg.world_grid = true;
+    wg.grid_offset = offset;
+    est = noisy;
+    for (int pass = 0; pass < 4; pass++) res = local_ba(clouds, est, 2, PoseVec(), wg);
+    worst_t = worst_r = 0;
+    for (int i = 2; i < n; i++) {
+      error(truth[i], est[i], t, r);
+      worst_t = std::max(worst_t, t);
+      worst_r = std::max(worst_r, r);
+    }
+    CHECK(res.optimized && worst_t < 0.005 && worst_r < 0.1, "world voxel grid, offset %.2f m: worst %.4f m %.4f deg",
+          offset, worst_t, worst_r);
+  }
+
+  // 4. too few planes: no exit(), poses untouched.
+  std::vector<Cloud::ConstPtr> sparse;
+  for (int i = 0; i < n; i++) sparse.push_back(room_scan(truth[i], 40, 0.01));
+  est = noisy;
+  res = local_ba(sparse, est, 1, PoseVec(), LocalBaParams());
+  error(noisy[3], est[3], t, r);
+  CHECK(!res.optimized && t == 0, "window with too few planes is skipped (min planes per frame %d)",
+        res.min_planes_per_frame);
+}
+
+static void test_loop() {
+  const Pose Ta = pose(3, 3, 1.2, 10), Tb = pose(3.6, 2.7, 1.3, 25);
+  Cloud::Ptr a = room_scan(Ta, 30000, 0.01), b = room_scan(Tb, 30000, 0.01);
+  const Pose truth = Ta.inverse() * Tb;  // a_T_b
+  const Pose guess = truth * pose(0.3, -0.2, 0.05, 3);
+  LoopResult r = verify_loop(b, a, guess, LoopParams());
+  double t, rot;
+  error(truth, r.target_T_source, t, rot);
+  CHECK(r.accepted && t < 0.03 && rot < 0.3, "loop registration from a 0.36 m / 3 deg guess: error %.4f m %.3f deg, "
+        "inliers %.2f, rmse %.3f", t, rot, r.inlier_ratio, r.inlier_rmse);
+  // a different place must be rejected: the same room against a shifted, sparser pillar-less box
+  Cloud::Ptr other(new Cloud);
+  for (const auto &p : b->points)
+    if (std::fabs(p.z) < 0.3) other->push_back(pcl::PointXYZ(p.x * 0.3f, p.y * 2.0f, p.z));
+  r = verify_loop(other, a, guess, LoopParams());
+  CHECK(!r.accepted, "non-matching cloud is rejected (inliers %.2f)", r.inlier_ratio);
+}
+
+static void test_pose_graph() {
+  // Square path, 40 steps of 1 m, odometry with a small yaw bias; a loop edge closes it.
+  const int n = 41;
+  PoseVec truth, drift;
+  for (int i = 0; i < n; i++) {
+    const int side = std::min(i / 10, 3), k = i - 10 * side;
+    const double x = side == 0 ? k : side == 1 ? 10 : side == 2 ? 10 - k : 0;
+    const double y = side == 0 ? 0 : side == 1 ? k : side == 2 ? 10 : 10 - k;
+    truth.push_back(pose(x, y, 0, 90 * side));
+  }
+  const Pose bias = pose(0, 0, 0, 0.02);  // deg per step, within the odometry sigma
+  drift.push_back(truth[0]);
+  for (int i = 1; i < n; i++) drift.push_back(normalized(drift[i - 1] * truth[i - 1].inverse() * truth[i] * bias));
+  double t0, r0, t1, r1;
+  error(truth[n - 1], drift[n - 1], t0, r0);
+  PoseGraph g{PoseGraphParams()};
+  for (int i = 0; i < n; i++) {
+    g.add_keyframe(i, drift[i], i ? drift[i - 1].inverse() * drift[i] : Pose::Identity());
+    g.update();
+  }
+  g.add_loop(0, n - 1, truth[0].inverse() * truth[n - 1]);
+  g.update(5);
+  error(truth[n - 1], g.pose(n - 1), t1, r1);
+  double mid0, mid1, r;
+  error(truth[20], drift[20], mid0, r);
+  error(truth[20], g.pose(20), mid1, r);
+  CHECK(t1 < 0.2 * t0 && mid1 < mid0, "pose graph closes the loop: end error %.3f -> %.3f m, middle %.3f -> %.3f m",
+        t0, t1, mid0, mid1);
+}
+
+static void test_backend() {
+  // 60 scans along a straight line in the room; perfect odometry: the corrected poses stay put.
+  BackendParams prm;
+  prm.scans_per_keyframe = 3;
+  prm.window = 5;
+  prm.enable_loop = false;
+  prm.ba.odom_sigma_rot = 0.001;
+  prm.ba.odom_sigma_trans = 0.01;
+  Backend backend(prm);
+  PoseVec truth;
+  double worst = 0, t, r;
+  for (int i = 0; i < 60; i++) {
+    truth.push_back(pose(1.5 + 0.15 * i, 2 + 0.05 * i, 1.2, 2 * i));
+    backend.add_scan(100 + 0.1 * i, truth[i], room_scan(truth[i], 6000, 0.01));
+  }
+  backend.finish("/tmp");
+  const Pose last = backend.add_scan(106.0, truth.back(), room_scan(truth.back(), 6000, 0.01));
+  error(truth.back(), last, t, r);
+  worst = t;
+  CHECK(backend.keyframes() == 20 && worst < 0.01, "back end on perfect odometry: %d keyframes, correction moves the "
+        "pose by %.4f m", backend.keyframes(), worst);
+}
+
+int main() {
+  test_local_ba();
+  test_loop();
+  test_pose_graph();
+  test_backend();
+  printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);
+  return failures ? 1 : 0;
+}

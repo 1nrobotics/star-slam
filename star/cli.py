@@ -48,9 +48,20 @@ def cmd_run(args):
     import time
 
     from .datasets import rtk_slam
-    from .methods import fast_lio, voxel_slam
+    from .methods import fast_lio, star_slam, voxel_slam
     from .paths import runs_root
 
+    if args.replay:
+        if args.method != "star_slam":
+            sys.exit("--replay is only for star_slam")
+        src = _run_dirs([args.replay])[0]
+        out = runs_root() / (args.name or f"star_slam_replay_{src.name}_{time.strftime('%Y%m%d-%H%M%S')}")
+        kw = {"config": Path(args.config)} if args.config else {}
+        star_slam.replay(src, out, args.image, rate=args.rate, **kw)
+        print(f"run directory: {out}")
+        return
+    if not args.seq:
+        sys.exit("--seq is required")
     names = rtk_slam.sequences() if args.seq == ["all"] else args.seq
     for name in names:
         bag = rtk_slam.find_bag(name)
@@ -60,10 +71,21 @@ def cmd_run(args):
         is_clip = name in rtk_slam.manifest().get("clips", {})
         seq = rtk_slam.clip_seq(name) if is_clip else name
         kw = {"config": Path(args.config)} if args.config else {}
-        method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam}[args.method]
+        method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam, "star_slam": star_slam}[args.method]
         method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
                      meta={"dataset": "rtk_slam", "sequence": seq, "input": name}, **kw)
         print(f"run directory: {out}")
+
+
+def cmd_refine(args):
+    from .methods import hba
+    from .paths import runs_root
+
+    src = _run_dirs([args.run])[0]
+    out = runs_root() / (args.name or f"{src.name}_hba")
+    info = hba.refine(src, out, args.image, layers=args.layers, passes=args.passes, init=args.init)
+    print(info)
+    print(f"run directory: {out}")
 
 
 def _run_dirs(names):
@@ -83,10 +105,11 @@ def cmd_eval(args):
     for d in _run_dirs(args.runs):
         s = evaluate_run(d, cross_check=not args.no_cross_check)
         print(format_summary(s) + "\n")
-        if (d / "traj_final.tum").exists():
-            sf = evaluate_run(d, cross_check=not args.no_cross_check, traj="traj_final.tum",
-                              out_name="eval_final")
-            print(format_summary(sf) + "\n")
+        for name in ("final", "local", "fast_lio"):  # further trajectories of the same run
+            if (d / f"traj_{name}.tum").exists():
+                sf = evaluate_run(d, cross_check=not args.no_cross_check, traj=f"traj_{name}.tum",
+                                  out_name=f"eval_{name}")
+                print(format_summary(sf) + "\n")
         cc = s.get("cross_check")
         if cc is not None and not (cc["se3_agrees"] and cc["n_match"]):
             failures.append(f"{d.name}: cross-check with the official script failed")
@@ -146,14 +169,27 @@ def main(argv=None):
     c.set_defaults(func=cmd_convert)
 
     r = sub.add_parser("run", help="run a method on dataset sequences")
-    r.add_argument("method", choices=["fast_lio", "voxel_slam"])
-    r.add_argument("--seq", nargs="+", required=True, help="sequence or clip names, or 'all'")
+    r.add_argument("method", choices=["star_slam", "fast_lio", "voxel_slam"])
+    r.add_argument("--seq", nargs="+", help="sequence or clip names, or 'all'")
+    r.add_argument("--replay", metavar="RUN", help="star_slam only: run the back end on the recorded "
+                   "FAST_LIO output (record.bag) of this run instead of a dataset bag")
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
     r.add_argument("--config", help="override the method config file")
     r.add_argument("--name", help="run id (default: <method>_<seq>_<time>)")
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")
     r.add_argument("--image", default=IMAGE)
     r.set_defaults(func=cmd_run)
+
+    rf = sub.add_parser("refine", help="offline global BA of an existing run (new run directory)")
+    rf.add_argument("method", choices=["hba"])
+    rf.add_argument("run", help="source run id or path (needs frames/)")
+    rf.add_argument("--name", help="run id of the result (default: <run>_hba)")
+    rf.add_argument("--layers", type=int, default=3, help="HBA total_layer_num (upstream launch: 3)")
+    rf.add_argument("--passes", type=int, default=1, help="number of consecutive HBA runs")
+    rf.add_argument("--init", help="start from this trajectory file of the run (e.g. traj_final.tum) "
+                    "instead of the poses stored with the frames")
+    rf.add_argument("--image", default=IMAGE)
+    rf.set_defaults(func=cmd_refine)
 
     e = sub.add_parser("eval", help="checkpoint evaluation of run directories")
     e.add_argument("runs", nargs="+", help="run ids (under $STAR_DATA_ROOT/runs) or paths")

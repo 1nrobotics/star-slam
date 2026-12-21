@@ -1,0 +1,53 @@
+# star_slam back-end parameters for RTK-SLAM (Livox Mid-360). FAST_LIO runs with
+# configs/rtk_slam/fast_lio_mid360.yaml, unchanged.
+# Source tags:
+#   [balm]  third_party/BALM (5dc1bf9) src/benchmark/benchmark_realworld.cpp / its launch file
+#   [hba]   third_party/HBA (a0cdd47) hba.hpp / launch (global BA, run after the session)
+#   [star]  chosen by star-slam, reason given. None of these were tuned against the checkpoints.
+star_slam:
+    odom_topic: /Odometry                 # [star] FAST_LIO output: IMU pose at scan end
+    cloud_topic: /cloud_registered_body   # [star] FAST_LIO output: undistorted scan in the IMU frame
+    keyframe:
+        scans: 10              # [star] one keyframe per second at 10 Hz; a single Mid-360 scan
+                               #        (about 4 k points after FAST_LIO's filter) is too sparse for plane voxels
+        min_trans: 0.1         # [star] m; a group that moved less than this and turned less than
+        min_rot_deg: 5.0       # [star]    min_rot_deg joins the previous keyframe (standing still)
+        downsample: 0.1        # [hba] m, HBA's downsample_size for its input scans
+    local_ba:
+        enable: false          # [star] off by default: on both acceptance sequences the sliding-window BA
+                                # made the trajectory worse than FAST_LIO's at every prior strength tried
+                                # (docs/results/star_slam.md, sections 3 and 3a). The code and self-test stay.
+        window: 10             # [star] keyframes; Voxel-SLAM and HBA also use windows of 10
+        fixed_neighbors: 10    # [star] older keyframes nearest to the newest one, held fixed: ties the
+        neighbor_radius: 10.0  # [star] m  window to the map built so far (ORB-SLAM's fixed covisible keyframes)
+        odom_sigma_rot: 0.001  # [star] rad  prior between consecutive keyframes from FAST_LIO's relative
+        odom_sigma_trans: 0.01 # [star] m    pose: about 1 % of a 1 m step. 0 switches the prior off
+        # The next four are off; they exist for the diagnosis in docs/results/star_slam.md, section 3a.
+        fixed_preceding: 0     # [star] keyframes just before the window, held fixed (memory along the path)
+        gravity_sigma: 0.0     # [star] rad; > 0: roll/pitch prior on each free keyframe from FAST_LIO's attitude
+        world_grid: false      # [star] cut the voxels in the world frame instead of the frame of the
+        grid_offset: 0.0       # [star] m  first keyframe of each BA call; offset shifts that grid
+        voxel_size: 1.0        # [star] m. BALM's launch uses 2 for its Avia outdoor data; 1 as in
+                               #        BALM's balm_only_back for mixed indoor/outdoor
+        eigen_thresholds: [0.0625, 0.0625, 0.1111]   # [balm] 1/16, 1/16, 1/9 per octree layer
+        max_iterations: 10     # [balm] damping_iter loop count
+        min_planes_per_frame: 20   # [balm] below this BALM2 exits; we skip the window
+    loop:
+        enable: true
+        search_radius: 3.0     # [star] m; candidates come from pose proximity, so this must exceed the drift
+        min_time_gap: 30.0     # [star] s
+        every_n_keyframes: 3   # [star] bounds the GICP load
+        submap_half_width: 2   # [star] keyframes each side
+        downsample: 0.2        # [star] m
+        max_correspondence: 1.0    # [star] m
+        inlier_distance: 0.2   # [star] m
+        min_inlier_ratio: 0.5  # [star] submaps seen from two paths overlap only partly
+        max_inlier_rmse: 0.15  # [star] m; nearest-neighbour distances between 0.2 m voxel clouds are
+                               #        about 0.1 m RMS even when perfectly aligned
+        max_correction_trans: 2.0      # [star] m
+        max_correction_rot_deg: 10.0   # [star]
+    graph:
+        odom_sigma_rot: 0.0005     # [star] rad per keyframe step
+        odom_sigma_trans: 0.01     # [star] m per keyframe step
+        loop_sigma_rot: 0.003      # [star] rad
+        loop_sigma_trans: 0.03     # [star] m

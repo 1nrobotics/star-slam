@@ -1,0 +1,38 @@
+// Keyframe pose graph (GTSAM iSAM2): odometry edges from local mapping, loop edges.
+#pragma once
+
+#include <memory>
+
+#include "star_slam/types.h"
+
+namespace star_slam {
+
+struct PoseGraphParams {
+  double odom_sigma_rot = 0.0005;   // [rad] per keyframe step
+  double odom_sigma_trans = 0.01;   // [m]
+  double loop_sigma_rot = 0.003;    // [rad]
+  double loop_sigma_trans = 0.03;   // [m]
+  double prior_sigma_rot = 1e-4;    // first keyframe of a session without a prior map
+  double prior_sigma_trans = 1e-3;
+};
+
+class PoseGraph {
+ public:
+  explicit PoseGraph(const PoseGraphParams &params);
+  ~PoseGraph();
+  // Adds keyframe `id` (ids are consecutive from 0). The first one gets a prior at `pose`;
+  // later ones an odometry edge `prev_T_this` to id - 1.
+  void add_keyframe(int id, const Pose &initial, const Pose &prev_T_this);
+  // Fixed keyframe (e.g. from a prior map): strong prior, no odometry edge.
+  void add_fixed(int id, const Pose &pose);
+  void add_loop(int from, int to, const Pose &from_T_to);
+  void update(int extra_iterations = 0);
+  Pose pose(int id) const;
+  int size() const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace star_slam

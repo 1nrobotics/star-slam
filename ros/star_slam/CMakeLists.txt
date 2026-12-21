@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.10)
+project(star_slam)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(catkin REQUIRED COMPONENTS roscpp nav_msgs sensor_msgs std_srvs message_filters pcl_conversions)
+find_package(Eigen3 REQUIRED)
+find_package(PCL REQUIRED COMPONENTS common io filters kdtree registration)
+find_package(GTSAM REQUIRED)
+
+# BALM2 is used as a header library (src/benchmark/bavoxel.hpp, include/tools.hpp), unmodified.
+set(BALM_DIR "/opt/upstream/BALM" CACHE PATH "checkout of hku-mars/BALM")
+if(NOT EXISTS "${BALM_DIR}/src/benchmark/bavoxel.hpp")
+  message(FATAL_ERROR "BALM not found at ${BALM_DIR}")
+endif()
+
+catkin_package()
+
+include_directories(include ${catkin_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIR} ${PCL_INCLUDE_DIRS})
+
+# The only translation unit that includes the BALM headers: they define non-inline globals.
+add_library(star_slam_local_ba STATIC src/local_ba_balm.cpp)
+target_include_directories(star_slam_local_ba PRIVATE ${BALM_DIR}/include ${BALM_DIR}/src/benchmark)
+target_compile_options(star_slam_local_ba PRIVATE -w)
+target_link_libraries(star_slam_local_ba ${catkin_LIBRARIES} ${PCL_LIBRARIES} pthread)
+
+add_library(star_slam_backend STATIC src/backend.cpp src/pose_graph.cpp src/loop_closer.cpp)
+target_link_libraries(star_slam_backend star_slam_local_ba ${catkin_LIBRARIES} ${PCL_LIBRARIES} gtsam pthread)
+
+add_executable(star_slam_node src/star_slam_node.cpp)
+target_link_libraries(star_slam_node star_slam_backend)
+
+# Synthetic-data checks of the back-end modules; run when the image is built.
+add_executable(star_slam_selftest test/selftest.cpp)
+target_link_libraries(star_slam_selftest star_slam_backend)
+
+install(TARGETS star_slam_node star_slam_selftest
+        RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+install(DIRECTORY launch DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})

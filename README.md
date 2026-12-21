@@ -8,14 +8,17 @@
 | [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、已知限制 |
 | [docs/results/voxel_slam.md](docs/results/voxel_slam.md) | 精度报告：Voxel-SLAM、FAST-LIO2 和 RTK 的对比 |
 | [docs/results/phase1.md](docs/results/phase1.md) | FAST-LIO2 的验收结果 |
-| [docs/routes.md](docs/routes.md) | 路线调研：FAST-LIO2 + BALM 自己搭后端的方案（未开始） |
+| [docs/results/star_slam.md](docs/results/star_slam.md) | 精度报告：自己的后端 `star_slam`（FAST-LIO2 + BALM2 + 回环），以及 HBA |
+| [docs/routes.md](docs/routes.md) | 路线调研：FAST-LIO2 + BALM 自己搭后端的方案，和实际做下来的结果 |
 
 RTK-SLAM 数据集上的结果（全部检查点对齐后的 3D 均方根误差）：
 
-| 序列 | FAST-LIO2 | Voxel-SLAM 实时 | Voxel-SLAM 最终 |
-|---|---|---|---|
-| construction_seq2 | 0.046 m | 0.050 m | 0.040 m |
-| stadtgarten_seq2 | 0.218 m | 0.179 m | 0.145 m |
+| 序列 | FAST-LIO2 | Voxel-SLAM 实时 | Voxel-SLAM 最终 | star_slam 最终（实验性，2 次） |
+|---|---|---|---|---|
+| construction_seq2 | 0.046 m | 0.050 m | 0.040 m | 0.043–0.047 m |
+| stadtgarten_seq2 | 0.218 m | 0.179 m | 0.145 m | 0.228–0.235 m |
+
+`star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。它没有超过 FAST-LIO2，目前是实验性的。
 
 ## 依赖
 
@@ -35,6 +38,8 @@ star build                                              # 构建 Docker 镜像
 star fetch rtk_slam --seq construction_seq2             # 精简下载（只下 LiDAR/IMU/GNSS 所在的 chunk）
 star run voxel_slam --seq construction_seq2             # 1 倍速回放，输出到 $STAR_DATA_ROOT/runs/<run_id>/
 star run fast_lio --seq construction_seq2               # 对比方法
+star run star_slam --seq construction_seq2              # FAST-LIO2 + 自己的后端（实验性）
+star refine hba <run_id>                                # 对一次运行做离线全局 BA（HBA），结果不稳定，见报告
 star eval <run_id>                                      # 检查点误差、RTK 对比，并与官方评测脚本交叉验证
 star report <run_id> ...                                # 生成 Markdown 汇总表
 star convert in.bag out_ros2 --livox v2                 # 数据转换工具，见 star convert -h
@@ -47,7 +52,8 @@ star convert in.bag out_ros2 --livox v2                 # 数据转换工具，�
 | 文件 | 内容 |
 |---|---|
 | `traj_imu.tum` | 实时轨迹：IMU 位姿（方法自己的世界系），时间戳为扫描结束时刻 |
-| `traj_final.tum` | 最终轨迹：全局优化之后的位姿（只有 Voxel-SLAM 有） |
+| `traj_final.tum` | 最终轨迹：全局优化之后的位姿（Voxel-SLAM、star_slam、HBA 精修有） |
+| `traj_fast_lio.tum`、`traj_local.tum`、`star_slam/` | star_slam：同一次运行里 FAST-LIO2 的原始轨迹、只经过局部 BA 的轨迹，以及关键帧、回环和耗时记录 |
 | `frames/full{i}.pcd`、`frames/alidarPose.csv` | FAST-LIO2：逐帧点云（IMU 系）和位姿，格式按 BALM2 的输入要求 |
 | `voxel_slam/session/` | Voxel-SLAM 自己写出的逐帧点云和 `alidarState.txt` |
 | `map.pcd` | 0.1 m 体素滤波后的地图 |
@@ -69,4 +75,4 @@ star convert in.bag out_ros2 --livox v2                 # 数据转换工具，�
 
 ## 许可证
 
-本仓库采用 Apache-2.0。上游代码和数据集的许可证见 `docs/licenses.md`：Voxel-SLAM 和 FAST_LIO 是 GPL-2.0，数据集是 CC BY 4.0。
+本仓库的 Python 工具采用 Apache-2.0；`ros/star_slam` 链接了 BALM，按 GPL-2.0。上游代码和数据集的许可证见 `docs/licenses.md`：Voxel-SLAM、FAST_LIO、BALM 和 HBA 是 GPL-2.0，数据集是 CC BY 4.0。

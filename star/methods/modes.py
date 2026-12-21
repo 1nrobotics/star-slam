@@ -1,12 +1,15 @@
-"""The two modes of star_slam: slam (Voxel-SLAM) and lio (FAST-LIO2).
+"""The modes of star_slam: slam (Voxel-SLAM), lio (FAST-LIO2) and star (FAST-LIO2 + our back end).
 
-Both are started in the container by launch/star_slam.launch, the same file a robot uses, and
-are observed only through the interface topics (docs/modes.md). `run` replays a bag; `live`
-takes the sensors from the ROS network of the host.
+All are started in the container by launch/star_slam.launch, the same file a robot uses, and
+are observed through the interface topics (docs/modes.md). `run` replays a bag; `live` takes
+the sensors from the ROS network of the host.
 
 Trajectories in the run directory (IMU pose):
-  traj_imu.tum    real time: what /star_slam/odometry published for each scan
-  traj_final.tum  slam only: all poses after Voxel-SLAM's final global optimisation
+  traj_imu.tum       real time: what /star_slam/odometry published for each scan
+  traj_final.tum     slam: all poses after Voxel-SLAM's final global optimisation;
+                     star: all poses after the back end's pose graph, at the end of the run
+  traj_fast_lio.tum  star: FAST-LIO2's own output (the tracking the back end corrects)
+  traj_local.tum     star: after local mapping only (equal to FAST-LIO2's while it is off)
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import yaml
 
 from .. import export
 from ..paths import REPO_ROOT
-from . import fast_lio, prior_map, voxel_slam
+from . import fast_lio, prior_map, star_slam, voxel_slam
 from .fast_lio import git_rev
 
 MODES = {
@@ -29,16 +32,27 @@ MODES = {
              "upstream": "Voxel-SLAM", "commit_key": "voxel_slam_commit"},
     "lio": {"config": fast_lio.DEFAULT_CONFIG, "config_name": "fast_lio_config.yaml",
             "upstream": "FAST_LIO", "commit_key": "fast_lio_commit"},
+    "star": {"config": fast_lio.DEFAULT_CONFIG, "config_name": "fast_lio_config.yaml",
+             "upstream": "FAST_LIO", "commit_key": "fast_lio_commit",
+             "backend_config": star_slam.DEFAULT_CONFIG, "backend_config_name": "star_slam_config.yaml"},
 }
 
 
 def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
-             prior: Path | None = None, prior_jud: float | None = None) -> list[str]:
-    """Copy the config, write meta.json, return the common part of the docker command."""
+             prior: Path | None = None, prior_jud: float | None = None,
+             backend_config: Path | None = None) -> list[str]:
+    """Copy the config(s), write meta.json, return the common part of the docker command."""
     m = MODES[mode]
     config = (config or m["config"]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(config, out / m["config_name"])
+    if mode == "star":
+        backend_config = (backend_config or m["backend_config"]).resolve()
+        shutil.copy(backend_config, out / m["backend_config_name"])
+        meta = {**meta, "backend_config": str(backend_config),
+                "balm_commit": git_rev(REPO_ROOT / "third_party" / "BALM")}
+    elif backend_config is not None:
+        raise SystemExit("a back-end config is only for the star mode")
     if prior is not None:
         if mode != "slam":
             raise SystemExit("a prior map can only be loaded in slam mode")
@@ -54,12 +68,20 @@ def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
            "-e", "HOME=/tmp", "-e", "ROS_HOME=/out/.ros",
            "-v", f"{out}:/out", "-v", f"{out / m['config_name']}:/config.yaml:ro",
            "-v", f"{REPO_ROOT / 'docker' / 'ros'}:/star_ros:ro"]
-    if mode == "lio":  # the entrypoint then points FAST-LIO2's Log/ directory at the run directory
+    if mode in ("lio", "star"):  # the entrypoint then points FAST-LIO2's Log/ directory at the run directory
         cmd += ["-e", "STAR_OUT=/out"]
+    if mode == "star":
+        cmd += ["-v", f"{out / m['backend_config_name']}:/backend_config.yaml:ro"]
     return cmd
 
 
+def _container_args(mode: str) -> list[str]:
+    return ["--backend-config", "/backend_config.yaml"] if mode == "star" else []
+
+
 def _export(mode: str, out: Path, snap: bool) -> dict:
+    if mode == "star":
+        return export_star(out)
     if mode == "slam":
         bagname = yaml.safe_load((out / MODES["slam"]["config_name"]).read_text())["General"]["bagname"]
         own = prior_map.own_sessions(out / "voxel_slam", bagname)
@@ -82,6 +104,20 @@ def _export(mode: str, out: Path, snap: bool) -> dict:
     return export.export_lio(out)
 
 
+def export_star(out: Path) -> dict:
+    """star mode: FAST-LIO2's output from record.bag (traj_fast_lio.tum, and the frames and
+    map.pcd when its scans were recorded), the back end's files from star_slam/."""
+    record = out / "record.bag"
+    t, p, q = export.read_odometry(record, "/Odometry")
+    export.write_tum(out / "traj_fast_lio.tum", t, p, q)
+    s = {"poses_fast_lio": len(t)}
+    if export.has_topic(record, "/cloud_registered_body"):
+        s.update(export.export_run(record, out))
+        (out / "traj_imu.tum").unlink()  # export_run's traj_imu.tum is FAST-LIO2's, written above
+    s.update(star_slam.export_backend(out))
+    return s
+
+
 def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
     info = json.loads((out / "run_info.json").read_text())
     print("exporting trajectories and map ...")
@@ -95,17 +131,18 @@ def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
 
 def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None, rate: float = 1.0,
         keep_record: bool = False, meta: dict | None = None, record_cloud: bool | None = None,
-        start: float = 0.0, prior: Path | None = None, prior_jud: float | None = None) -> dict:
+        start: float = 0.0, prior: Path | None = None, prior_jud: float | None = None,
+        backend_config: Path | None = None) -> dict:
     """Replay `bag` through the mode, from `start` seconds into the bag. The world-frame scans
     are recorded (for map.pcd) in lio mode unless `record_cloud` says otherwise; slam mode takes
     its map from Voxel-SLAM's files. `prior` (slam): run directory whose saved map is loaded
     (star/methods/prior_map.py)."""
     bag, out = bag.resolve(), out.resolve()
     cmd = _prepare(mode, out, image, config, {"bag": str(bag), "rate": rate, "start": start, **(meta or {})},
-                   prior, prior_jud)
+                   prior, prior_jud, backend_config)
     cmd += ["-v", f"{bag.parent}:/data:ro", image, "python3", "/star_ros/run_mode.py", "--mode", mode,
             "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate),
-            "--start", str(start)]
+            "--start", str(start)] + _container_args(mode)
     if (mode == "lio") if record_cloud is None else record_cloud:
         cmd.append("--record-cloud")
     subprocess.run(cmd, check=True)
@@ -113,7 +150,7 @@ def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None,
 
 
 def live(mode: str, out: Path, image: str, config: Path | None = None, record_raw: bool = False,
-         record_cloud: bool = False, meta: dict | None = None) -> dict:
+         record_cloud: bool = False, meta: dict | None = None, backend_config: Path | None = None) -> dict:
     """Run the mode on live sensor data until interrupted (Ctrl-C), then export.
 
     The container shares the host's network, so the sensor drivers can run on the host, in
@@ -121,13 +158,13 @@ def live(mode: str, out: Path, image: str, config: Path | None = None, record_ra
     through. If no ROS master is reachable, one is started in the container.
     """
     out = out.resolve()
-    cmd = _prepare(mode, out, image, config, {"live": True, **(meta or {})})
+    cmd = _prepare(mode, out, image, config, {"live": True, **(meta or {})}, backend_config=backend_config)
     cmd += ["--network", "host"]
     for k in ("ROS_MASTER_URI", "ROS_IP", "ROS_HOSTNAME"):
         if os.environ.get(k):
             cmd += ["-e", f"{k}={os.environ[k]}"]
     cmd += [image, "python3", "/star_ros/run_mode.py", "--mode", mode, "--live",
-            "--config", "/config.yaml", "--out", "/out"]
+            "--config", "/config.yaml", "--out", "/out"] + _container_args(mode)
     cmd += ["--record-raw"] * record_raw + ["--record-cloud"] * record_cloud
     proc = subprocess.Popen(cmd)
     # Ctrl-C reaches docker through the terminal's process group; a signal sent only to this

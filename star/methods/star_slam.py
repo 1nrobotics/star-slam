@@ -1,8 +1,9 @@
-"""star_slam runner: FAST_LIO (tracking) + the star_slam back end in the container.
+"""The star_slam back end (route R2): its files, and replays of it.
 
-`run` plays a dataset bag through both (the system as deployed). `replay` feeds the back end
-with the recorded FAST_LIO output of an earlier run (same result for the back end because it
-does not feed back into FAST_LIO; faster, used for ablations).
+Full runs, FAST_LIO (tracking) + the back end, are the `star` mode (star/methods/modes.py,
+launch/star_slam.launch mode:=star), the system as deployed. `replay` feeds the back end with
+the recorded FAST_LIO output of an earlier run (same result for the back end because it does
+not feed back into FAST_LIO; faster, used for development and ablations).
 
 Trajectories in the run directory (IMU pose, stamped at scan end):
   traj_fast_lio.tum  FAST_LIO's own output
@@ -23,7 +24,7 @@ import numpy as np
 
 from .. import export
 from ..paths import REPO_ROOT
-from .fast_lio import DEFAULT_CONFIG as FAST_LIO_CONFIG, git_rev
+from .fast_lio import git_rev
 
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "rtk_slam" / "star_slam_mid360.yaml"
 
@@ -88,34 +89,14 @@ def _meta(out: Path, image: str, config: Path, rate: float, extra: dict) -> None
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
 
 
-def _export(out: Path) -> dict:
+def export_backend(out: Path) -> dict:
+    """The back end's files in out/star_slam -> traj_imu.tum, traj_local.tum, traj_final.tum."""
     s = out / "star_slam"
     n = {"poses_realtime": poses_to_tum(s / "realtime_poses.txt", out / "traj_imu.tum"),
          "poses_local": poses_to_tum(s / "scan_poses_local.txt", out / "traj_local.tum"),
          "poses_final": poses_to_tum(s / "scan_poses.txt", out / "traj_final.tum")}
     n["backend"] = backend_stats(s)
     return n
-
-
-def run(bag: Path, out: Path, image: str, config: Path = DEFAULT_CONFIG, rate: float = 1.0,
-        keep_record: bool = False, meta: dict | None = None, fast_lio_config: Path = FAST_LIO_CONFIG) -> dict:
-    bag, out, config = bag.resolve(), out.resolve(), config.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    shutil.copy(config, out / "star_slam_config.yaml")
-    shutil.copy(fast_lio_config, out / "fast_lio_config.yaml")
-    _meta(out, image, config, rate, {"bag": str(bag), "mode": "full", **(meta or {})})
-    _docker(out, out / "star_slam_config.yaml", image,
-            [f"{bag.parent}:/data:ro", f"{out / 'fast_lio_config.yaml'}:/config.yaml:ro"],
-            ["--bag", f"/data/{bag.name}", "--fast-lio-config", "/config.yaml", "--rate", str(rate)])
-    info = json.loads((out / "run_info.json").read_text())
-    print("exporting trajectories, frames and map ...")
-    info["export"] = export.export_run(out / "record.bag", out)
-    (out / "traj_imu.tum").rename(out / "traj_fast_lio.tum")
-    info["export"].update(_export(out))
-    (out / "run_info.json").write_text(json.dumps(info, indent=2))
-    if not keep_record:
-        (out / "record.bag").unlink()
-    return info
 
 
 def replay(src: Path, out: Path, image: str, config: Path = DEFAULT_CONFIG, rate: float = 1.0) -> dict:
@@ -132,6 +113,6 @@ def replay(src: Path, out: Path, image: str, config: Path = DEFAULT_CONFIG, rate
     info = json.loads((out / "run_info.json").read_text())
     shutil.copy(src / ("traj_fast_lio.tum" if (src / "traj_fast_lio.tum").exists() else "traj_imu.tum"),
                 out / "traj_fast_lio.tum")
-    info["export"] = _export(out)
+    info["export"] = export_backend(out)
     (out / "run_info.json").write_text(json.dumps(info, indent=2))
     return info

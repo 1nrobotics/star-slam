@@ -211,3 +211,57 @@ def test_both_modes_have_a_config_and_an_upstream():
     for m in modes.MODES.values():
         assert m["config"].exists()
         assert (modes.REPO_ROOT / "third_party" / m["upstream"]).is_dir()
+
+
+def star_files(sdir, stamps, positions):
+    """The back end's files as the node writes them (one keyframe, no loops)."""
+    sdir.mkdir()
+    rows = "".join(f"{s} {p[0]} {p[1]} {p[2]} 0 0 0 1\n" for s, p in zip(stamps, positions))
+    (sdir / "realtime_poses.txt").write_text("# t x y z qx qy qz qw\n" + rows)
+    kf = "".join(f"{s} {p[0]} {p[1]} {p[2]} 0 0 0 1 0\n" for s, p in zip(stamps, positions))
+    (sdir / "scan_poses.txt").write_text("# header\n" + kf)
+    (sdir / "scan_poses_local.txt").write_text("# header\n" + kf)
+    (sdir / "timing.csv").write_text("keyframe,stamp,window,fixed,queue_ms,ba_ms,loop_ms,total_ms,ba_optimized,planes,"
+                                     "min_planes_per_frame,iterations,accepted_steps,residual_before,residual_after,"
+                                     "mean_gain_ratio,point_sigma,prior_after\n0,1,1,0,0.1,0,0,1,0,0,0,0,0,0,0,0,0,0\n")
+    (sdir / "loops.txt").write_text("# header\n")
+
+
+def write_fast_lio_record(path, stamps, positions, clouds=True):
+    """FAST-LIO2's /Odometry and, optionally, /cloud_registered_body, as the star mode records them."""
+    ts = get_typestore(Stores.ROS1_NOETIC)
+    with Writer1(path) as w:
+        co = w.add_connection("/Odometry", "nav_msgs/msg/Odometry", typestore=ts)
+        cc = w.add_connection("/cloud_registered_body", "sensor_msgs/msg/PointCloud2", typestore=ts) if clouds else None
+        for s, p in zip(stamps, positions):
+            ns = int(round(s * 1e9))
+            w.write(co, ns, ts.serialize_ros1(odom_msg(ts, ns, p), "nav_msgs/msg/Odometry"))
+            if cc:
+                w.write(cc, ns, ts.serialize_ros1(cloud_msg(ts, ns, [[1, 0, 0, 7]]), "sensor_msgs/msg/PointCloud2"))
+
+
+@pytest.mark.parametrize("clouds", [True, False])
+def test_export_star(tmp_path, clouds):
+    stamps = 100.0 + 0.1 * np.arange(4)
+    lio = np.c_[np.arange(4.0), np.zeros(4), np.zeros(4)]
+    corrected = lio + [0, 0.5, 0]
+    write_fast_lio_record(tmp_path / "record.bag", stamps, lio, clouds)
+    star_files(tmp_path / "star_slam", stamps, corrected)
+    s = modes._export("star", tmp_path, snap=False)
+    assert s["poses_fast_lio"] == 4 and s["poses_realtime"] == 4 and s["poses_final"] == 4
+    np.testing.assert_allclose(export.read_tum(tmp_path / "traj_fast_lio.tum")[1], lio)
+    np.testing.assert_allclose(export.read_tum(tmp_path / "traj_imu.tum")[1], corrected)  # not FAST-LIO2's
+    np.testing.assert_allclose(export.read_tum(tmp_path / "traj_final.tum")[1], corrected)
+    assert (tmp_path / "map.pcd").exists() == clouds and s.get("frames", 0) == (4 if clouds else 0)
+
+
+def test_star_copies_both_configs(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(modes.subprocess, "run", lambda *a, **k: calls.append(a) or
+                        type("R", (), {"stdout": "sha256:x\n"})())
+    cmd = modes._prepare("star", tmp_path, "img", None, {})
+    assert (tmp_path / "fast_lio_config.yaml").exists() and (tmp_path / "star_slam_config.yaml").exists()
+    assert any(c.endswith(":/backend_config.yaml:ro") for c in cmd)
+    assert modes._container_args("star") == ["--backend-config", "/backend_config.yaml"]
+    with pytest.raises(SystemExit):
+        modes._prepare("lio", tmp_path / "l", "img", None, {}, backend_config=tmp_path / "star_slam_config.yaml")

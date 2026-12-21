@@ -80,6 +80,13 @@ def cmd_run(args):
         out = runs_root() / run_id
         print(f"== {run_id}: {bag}")
         kw = {"config": Path(args.config)} if args.config else {}
+        if args.backend_config:
+            if args.method != "star":
+                sys.exit("--backend-config is only for star")
+            kw["backend_config"] = Path(args.backend_config)
+        if args.method == "star_slam":
+            sys.exit("full runs of the back end are the star mode: star run star --seq ... "
+                     "(star_slam is only for --replay)")
         if args.method in modes.MODES:
             info = modes.run(args.method, bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
                              meta=meta, record_cloud=True if args.record_cloud else None,
@@ -88,8 +95,8 @@ def cmd_run(args):
             _print_trajectories(info)
         else:
             if args.start or args.map:
-                sys.exit("--start and --map are only for slam and lio")
-            method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam, "star_slam": star_slam}[args.method]
+                sys.exit("--start and --map are only for the modes")
+            method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam}[args.method]
             method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record, meta=meta, **kw)
         print(f"run directory: {out}")
 
@@ -119,8 +126,11 @@ def cmd_live(args):
 
     out = runs_root() / (args.name or f"{args.mode}_live_{time.strftime('%Y%m%d-%H%M%S')}")
     print(f"== {out.name}: {args.mode} mode on live data; Ctrl-C to finish")
+    if args.backend_config and args.mode != "star":
+        sys.exit("--backend-config is only for star")
     info = modes.live(args.mode, out, args.image, config=Path(args.config) if args.config else None,
-                      record_raw=args.record_raw, record_cloud=args.record_cloud)
+                      record_raw=args.record_raw, record_cloud=args.record_cloud,
+                      backend_config=Path(args.backend_config) if args.backend_config else None)
     _print_trajectories(info)
     print(f"run directory: {out}")
 
@@ -246,36 +256,40 @@ def main(argv=None):
     c.add_argument("--overwrite", action="store_true")
     c.set_defaults(func=cmd_convert)
 
-    r = sub.add_parser("run", help="run a mode (slam, lio) or a baseline method on a bag")
-    r.add_argument("method", choices=["slam", "lio", "star_slam", "fast_lio", "voxel_slam"],
-                   help="slam = Voxel-SLAM and lio = FAST-LIO2 through launch/star_slam.launch and "
-                        "the interface topics; fast_lio and voxel_slam run the same upstreams "
-                        "directly (baselines); star_slam is the experimental back end")
+    r = sub.add_parser("run", help="run a mode (slam, lio, star) or a baseline method on a bag")
+    r.add_argument("method", choices=["slam", "lio", "star", "star_slam", "fast_lio", "voxel_slam"],
+                   help="slam = Voxel-SLAM, lio = FAST-LIO2 and star = FAST-LIO2 + our back end, "
+                        "through launch/star_slam.launch and the interface topics; fast_lio and "
+                        "voxel_slam run the same upstreams directly (baselines); star_slam: --replay "
+                        "of the back end only")
     r.add_argument("--seq", nargs="+", help="sequence or clip names, or 'all'")
     r.add_argument("--bag", help="a bag file instead of a dataset sequence (e.g. recorded on a robot)")
     r.add_argument("--record-cloud", action="store_true",
-                   help="slam/lio: record /star_slam/cloud_registered (lio does by default, for map.pcd)")
+                   help="modes: record /star_slam/cloud_registered (lio does by default, for map.pcd)")
     r.add_argument("--replay", metavar="RUN", help="star_slam only: run the back end on the recorded "
                    "FAST_LIO output (record.bag) of this run instead of a dataset bag")
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
     r.add_argument("--start", type=float, default=0.0, metavar="S",
-                   help="slam/lio: skip the first S seconds of the bag")
+                   help="modes: skip the first S seconds of the bag")
     r.add_argument("--map", metavar="RUN", help="slam: load the map saved by this slam run and relocalise "
                    "in it (Voxel-SLAM multi-session, docs/map_reuse.md)")
     r.add_argument("--map-jud", type=float, metavar="X", help="--map: loop score threshold for the loaded "
                    "sessions (default: Loop/jud_default of the config)")
-    r.add_argument("--config", help="override the method config file")
+    r.add_argument("--config", help="override the method config file (star: FAST-LIO2's)")
+    r.add_argument("--backend-config", help="star: override the back end's config file")
     r.add_argument("--name", help="run id (default: <method>_<seq>_<time>)")
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")
     r.add_argument("--image", default=IMAGE)
     r.set_defaults(func=cmd_run)
 
     lv = sub.add_parser("live", help="run a mode on live sensor data (container on the host network)")
-    lv.add_argument("mode", choices=["slam", "lio"])
-    lv.add_argument("--config", help="parameter file of the mode (default: the Mid-360 config)")
+    lv.add_argument("mode", choices=["slam", "lio", "star"])
+    lv.add_argument("--config", help="parameter file of the mode (star: FAST-LIO2's; default: the Mid-360 config)")
     lv.add_argument("--name", help="run id (default: <mode>_live_<time>)")
     lv.add_argument("--record-raw", action="store_true", help="also record the sensor topics (raw.bag)")
-    lv.add_argument("--record-cloud", action="store_true", help="also record /star_slam/cloud_registered")
+    lv.add_argument("--record-cloud", action="store_true", help="also record /star_slam/cloud_registered "
+                    "(star: and FAST-LIO2's /cloud_registered_body)")
+    lv.add_argument("--backend-config", help="star: the back end's parameters (default: the Mid-360 config)")
     lv.add_argument("--image", default=IMAGE)
     lv.set_defaults(func=cmd_live)
 

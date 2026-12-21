@@ -7,6 +7,8 @@
 star_slam:
     odom_topic: /Odometry                 # [star] FAST_LIO output: IMU pose at scan end
     cloud_topic: /cloud_registered_body   # [star] FAST_LIO output: undistorted scan in the IMU frame
+    map_voxel: 0.1                        # [star] m; map.pcd written by finish, the same voxel as
+                                          #        the map.pcd of the other modes (star/export.py)
     keyframe:
         scans: 10              # [star] one keyframe per second at 10 Hz; a single Mid-360 scan
                                #        (about 4 k points after FAST_LIO's filter) is too sparse for plane voxels

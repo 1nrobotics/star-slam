@@ -2,13 +2,23 @@
   <!-- star_slam: the one entry point, offline and on a robot.
          mode:=slam  Voxel-SLAM (odometry, local BA, loop closure, global BA), unmodified
          mode:=lio   FAST-LIO2 (odometry only), unmodified
-       Both give the same outputs through star_slam_interface (docs/modes.md):
+         mode:=star  FAST-LIO2 (unmodified) + our back end (keyframes, loop closure, pose graph;
+                     route R2, docs/star_slam_node.md)
+       All three give the same outputs (docs/modes.md):
          /star_slam/odometry, /star_slam/cloud_registered, /star_slam/status,
          TF world_frame -> body_frame, service /star_slam/finish.
-       config: the parameter file of the selected mode (configs/<dataset>/voxel_slam_*.yaml
-       or fast_lio_*.yaml). Both upstreams read their parameters from the global namespace. -->
+       slam and lio through star_slam_interface, star from the back-end node itself.
+       config: the parameter file of the upstream node (configs/<dataset>/voxel_slam_*.yaml or
+       fast_lio_*.yaml; star: the FAST-LIO2 one). Both upstreams read their parameters from the
+       global namespace.
+       backend_config (star): the back end's parameters (configs/<dataset>/star_slam_*.yaml).
+       out_dir (star): where finish writes the poses, keyframes, loops and map.pcd; empty: no
+       files. record_realtime (star): also write every published pose to out_dir. -->
   <arg name="mode"/>
   <arg name="config"/>
+  <arg name="backend_config" default=""/>
+  <arg name="out_dir" default=""/>
+  <arg name="record_realtime" default="false"/>
   <arg name="world_frame" default="world"/>
   <arg name="body_frame" default="imu"/>
   <arg name="publish_tf" default="true"/>
@@ -23,12 +33,25 @@
     <param name="finish" value="false"/>
     <node pkg="voxel_slam" type="voxelslam" name="voxelslam" output="screen" required="true"/>
   </group>
-  <group if="$(eval mode == 'lio')">
+  <group if="$(eval mode in ('lio', 'star'))">
     <node pkg="fast_lio" type="fastlio_mapping" name="laserMapping" output="screen" required="true"/>
   </group>
 
+  <group if="$(eval mode == 'star')">
+    <!-- the file has a star_slam: section, which becomes the node's private parameters -->
+    <rosparam command="load" file="$(arg backend_config)"/>
+    <node pkg="star_slam" type="star_slam_node" name="star_slam" output="screen" required="true">
+      <param name="world_frame" value="$(arg world_frame)"/>
+      <param name="body_frame" value="$(arg body_frame)"/>
+      <param name="publish_tf" value="$(arg publish_tf)"/>
+      <param name="out_dir" value="$(arg out_dir)"/>
+      <param name="record_realtime" value="$(arg record_realtime)"/>
+    </node>
+  </group>
+
   <!-- exits with an error for any other mode, which stops the launch -->
-  <node pkg="star_slam" type="star_slam_interface" name="star_slam" output="screen" required="true">
+  <node unless="$(eval mode == 'star')" pkg="star_slam" type="star_slam_interface" name="star_slam" output="screen"
+        required="true">
     <param name="mode" value="$(arg mode)"/>
     <param name="world_frame" value="$(arg world_frame)"/>
     <param name="body_frame" value="$(arg body_frame)"/>

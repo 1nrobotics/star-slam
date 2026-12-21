@@ -48,7 +48,7 @@ def cmd_run(args):
     import time
 
     from .datasets import rtk_slam
-    from .methods import fast_lio, star_slam, voxel_slam
+    from .methods import fast_lio, modes, star_slam, voxel_slam
     from .paths import runs_root
 
     if args.replay:
@@ -60,21 +60,50 @@ def cmd_run(args):
         star_slam.replay(src, out, args.image, rate=args.rate, **kw)
         print(f"run directory: {out}")
         return
-    if not args.seq:
-        sys.exit("--seq is required")
-    names = rtk_slam.sequences() if args.seq == ["all"] else args.seq
-    for name in names:
-        bag = rtk_slam.find_bag(name)
+    if bool(args.seq) == bool(args.bag):
+        sys.exit("give either --seq or --bag")
+    if args.bag:  # any bag with the sensor topics of the config; no ground truth, no `star eval`
+        inputs = [(Path(args.bag).stem, Path(args.bag), {"input": str(Path(args.bag).resolve())})]
+    else:
+        inputs = []
+        for name in rtk_slam.sequences() if args.seq == ["all"] else args.seq:
+            is_clip = name in rtk_slam.manifest().get("clips", {})
+            seq = rtk_slam.clip_seq(name) if is_clip else name
+            inputs.append((name, rtk_slam.find_bag(name), {"dataset": "rtk_slam", "sequence": seq, "input": name}))
+    for name, bag, meta in inputs:
         run_id = args.name or f"{args.method}_{name}_{time.strftime('%Y%m%d-%H%M%S')}"
         out = runs_root() / run_id
         print(f"== {run_id}: {bag}")
-        is_clip = name in rtk_slam.manifest().get("clips", {})
-        seq = rtk_slam.clip_seq(name) if is_clip else name
         kw = {"config": Path(args.config)} if args.config else {}
-        method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam, "star_slam": star_slam}[args.method]
-        method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
-                     meta={"dataset": "rtk_slam", "sequence": seq, "input": name}, **kw)
+        if args.method in modes.MODES:
+            info = modes.run(args.method, bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
+                             meta=meta, record_cloud=True if args.record_cloud else None, **kw)
+            _print_trajectories(info)
+        else:
+            method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam, "star_slam": star_slam}[args.method]
+            method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record, meta=meta, **kw)
         print(f"run directory: {out}")
+
+
+def _print_trajectories(info):
+    for name, s in info.get("trajectory", {}).items():
+        print(f"{name}: {s['poses']} poses, {s['duration_s']:.1f} s, path {s['path_length_m']:.1f} m, "
+              f"end to start {s['end_to_start_m']:.3f} m (z {s['end_to_start_z_m']:+.3f} m), "
+              f"largest step {s['max_step_m']:.3f} m")
+
+
+def cmd_live(args):
+    import time
+
+    from .methods import modes
+    from .paths import runs_root
+
+    out = runs_root() / (args.name or f"{args.mode}_live_{time.strftime('%Y%m%d-%H%M%S')}")
+    print(f"== {out.name}: {args.mode} mode on live data; Ctrl-C to finish")
+    info = modes.live(args.mode, out, args.image, config=Path(args.config) if args.config else None,
+                      record_raw=args.record_raw, record_cloud=args.record_cloud)
+    _print_trajectories(info)
+    print(f"run directory: {out}")
 
 
 def cmd_refine(args):
@@ -168,9 +197,15 @@ def main(argv=None):
     c.add_argument("--overwrite", action="store_true")
     c.set_defaults(func=cmd_convert)
 
-    r = sub.add_parser("run", help="run a method on dataset sequences")
-    r.add_argument("method", choices=["star_slam", "fast_lio", "voxel_slam"])
+    r = sub.add_parser("run", help="run a mode (slam, lio) or a baseline method on a bag")
+    r.add_argument("method", choices=["slam", "lio", "star_slam", "fast_lio", "voxel_slam"],
+                   help="slam = Voxel-SLAM and lio = FAST-LIO2 through launch/star_slam.launch and "
+                        "the interface topics; fast_lio and voxel_slam run the same upstreams "
+                        "directly (baselines); star_slam is the experimental back end")
     r.add_argument("--seq", nargs="+", help="sequence or clip names, or 'all'")
+    r.add_argument("--bag", help="a bag file instead of a dataset sequence (e.g. recorded on a robot)")
+    r.add_argument("--record-cloud", action="store_true",
+                   help="slam/lio: record /star_slam/cloud_registered (lio does by default, for map.pcd)")
     r.add_argument("--replay", metavar="RUN", help="star_slam only: run the back end on the recorded "
                    "FAST_LIO output (record.bag) of this run instead of a dataset bag")
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
@@ -179,6 +214,15 @@ def main(argv=None):
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")
     r.add_argument("--image", default=IMAGE)
     r.set_defaults(func=cmd_run)
+
+    lv = sub.add_parser("live", help="run a mode on live sensor data (container on the host network)")
+    lv.add_argument("mode", choices=["slam", "lio"])
+    lv.add_argument("--config", help="parameter file of the mode (default: the Mid-360 config)")
+    lv.add_argument("--name", help="run id (default: <mode>_live_<time>)")
+    lv.add_argument("--record-raw", action="store_true", help="also record the sensor topics (raw.bag)")
+    lv.add_argument("--record-cloud", action="store_true", help="also record /star_slam/cloud_registered")
+    lv.add_argument("--image", default=IMAGE)
+    lv.set_defaults(func=cmd_live)
 
     rf = sub.add_parser("refine", help="offline global BA of an existing run (new run directory)")
     rf.add_argument("method", choices=["hba"])

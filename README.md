@@ -1,11 +1,21 @@
 # star-slam
 
-一套激光惯性定位系统和它的验证工具。定位算法目前是港大 MARS 的 Voxel-SLAM（里程计、局部 BA、回环、全局 BA，结构类似 ORB-SLAM），原样封装，不改上游代码；FAST-LIO2 作为对比。
+一套激光惯性定位系统和它的验证工具。两种模式，同一个启动文件、同一套输出话题：
+
+| 模式 | 算法 | 给什么 |
+|---|---|---|
+| `slam` | 港大 MARS 的 Voxel-SLAM（里程计、局部 BA、回环、全局 BA，结构类似 ORB-SLAM） | 实时位姿；结束时给出全局优化后的轨迹和地图 |
+| `lio` | FAST-LIO2 | 只有里程计：连续、不跳，没有回环 |
+
+两个算法都是原样封装，不改上游代码。
 一条命令在公开数据集上运行一个方法，并用全站仪检查点和 RTK 评测精度。
 
 | 文档 | 内容 |
 |---|---|
 | [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、已知限制 |
+| [docs/modes.md](docs/modes.md) | 两种模式的差别、统一接口（话题、TF、服务） |
+| [docs/real_robot.md](docs/real_robot.md) | 真机实验说明（只用 bag 排演过，没有接过传感器） |
+| [docs/results/modes.md](docs/results/modes.md) | 两种模式经统一接口的验证结果，与基线对照 |
 | [docs/results/voxel_slam.md](docs/results/voxel_slam.md) | 精度报告：Voxel-SLAM、FAST-LIO2 和 RTK 的对比 |
 | [docs/results/phase1.md](docs/results/phase1.md) | FAST-LIO2 的验收结果 |
 | [docs/results/star_slam.md](docs/results/star_slam.md) | 精度报告：自己的后端 `star_slam`（FAST-LIO2 + BALM2 + 回环），以及 HBA |
@@ -36,8 +46,12 @@ export STAR_DATA_ROOT=~/star_data          # 默认值，数据不进仓库
 ```bash
 star build                                              # 构建 Docker 镜像
 star fetch rtk_slam --seq construction_seq2             # 精简下载（只下 LiDAR/IMU/GNSS 所在的 chunk）
-star run voxel_slam --seq construction_seq2             # 1 倍速回放，输出到 $STAR_DATA_ROOT/runs/<run_id>/
-star run fast_lio --seq construction_seq2               # 对比方法
+star run slam --seq construction_seq2                   # slam 模式，1 倍速回放，输出到 $STAR_DATA_ROOT/runs/<run_id>/
+star run lio --seq construction_seq2                    # lio 模式
+star run slam --bag my.bag                              # 自己录的 bag（没有真值，不能 star eval）
+star live slam                                          # 接实时传感器，Ctrl-C 结束并导出，见 docs/real_robot.md
+star run voxel_slam --seq construction_seq2             # 基线：不经过统一接口，直接读上游输出
+star run fast_lio --seq construction_seq2               # 同上
 star run star_slam --seq construction_seq2              # FAST-LIO2 + 自己的后端（实验性）
 star refine hba <run_id>                                # 对一次运行做离线全局 BA（HBA），结果不稳定，见报告
 star eval <run_id>                                      # 检查点误差、RTK 对比，并与官方评测脚本交叉验证
@@ -47,11 +61,13 @@ star convert in.bag out_ros2 --livox v2                 # 数据转换工具，�
 
 `--seq all` 会依次跑完全部 4 条序列；`--seq smoke` 跑 CI 用的 145 s 片段。
 
+在机器人上（容器内）启动的是同一个文件：`roslaunch star_slam star_slam.launch mode:=slam|lio config:=<配置>`，输出 `/star_slam/odometry`、`/star_slam/cloud_registered`、TF `world → imu`、`/star_slam/status` 和服务 `/star_slam/finish`。
+
 ## 运行目录
 
 | 文件 | 内容 |
 |---|---|
-| `traj_imu.tum` | 实时轨迹：IMU 位姿（方法自己的世界系），时间戳为扫描结束时刻 |
+| `traj_imu.tum` | 实时轨迹：IMU 位姿（方法自己的世界系），时间戳为扫描结束时刻（`star live slam` 例外：是发布时刻） |
 | `traj_final.tum` | 最终轨迹：全局优化之后的位姿（Voxel-SLAM、star_slam、HBA 精修有） |
 | `traj_fast_lio.tum`、`traj_local.tum`、`star_slam/` | star_slam：同一次运行里 FAST-LIO2 的原始轨迹、只经过局部 BA 的轨迹，以及关键帧、回环和耗时记录 |
 | `frames/full{i}.pcd`、`frames/alidarPose.csv` | FAST-LIO2：逐帧点云（IMU 系）和位姿，格式按 BALM2 的输入要求 |
@@ -61,6 +77,8 @@ star convert in.bag out_ros2 --livox v2                 # 数据转换工具，�
 | `eval/summary.json`、`eval/checkpoints.csv` | 实时轨迹的检查点误差、RTK 基线，以及与官方脚本的交叉验证结果 |
 | `eval_final/` | 同上，针对最终轨迹 |
 | `eval/traj_base_enu_rtk.tum` | 用对齐 A 换算到 ENU 后的底座中心轨迹 |
+| `run_info.json` | 位姿数、每条轨迹的路径长度、首尾距离和最大单步位移 |
+| `raw.bag`、`record.bag` | `star live`：原始传感器数据（`--record-raw`）和接口话题的录像 |
 | `meta.json`、`<方法>_config.yaml` | 本次运行实际用的配置、上游 commit 和镜像 ID |
 
 ## 评测方法

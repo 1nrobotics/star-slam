@@ -1,0 +1,116 @@
+# 两种模式和统一接口
+
+2026-12-15。按「slam 模式用 Voxel-SLAM，lio 模式用 FAST-LIO2」的决定写。第 1–4 节是计划和核实结果，第 5 节是数据验证的结果。真机怎么做见 [real_robot.md](real_robot.md)。
+
+## 1. 两种模式
+
+| | `slam` | `lio` |
+|---|---|---|
+| 算法 | Voxel-SLAM `70fc8a28`，未修改 | FAST-LIO2 `7cc4175d`，未修改 |
+| 有什么 | 里程计、滑窗 BA、回环、全局 BA；结束时给出优化后的全部位姿和地图 | 只有里程计 |
+| 位姿会不会跳 | 回环成立时会跳 | 不会跳，一直漂 |
+| 世界系 | 初始化成功时的 IMU 位置为原点，z 轴按估计的重力摆正 | 第一帧的 IMU 系，**不按重力摆正** |
+| 启动 | 要先初始化，可能重置多次（stadtgarten_seq2 开头 17 次，约 17 s），这期间位姿不可用。重置几次对开头的数据很敏感（第 5 节） | 开机时要静止（用开头的 IMU 数据估计重力和零偏） |
+| 精度（对齐 B，m） | 实时 0.050 / 0.179，最终 0.040 / 0.145 | 0.046 / 0.218 |
+| 什么时候用 | 要地图、要回环、要事后的精确轨迹 | 只要连续、低延迟的里程计（例如给局部避障） |
+
+精度是 construction_seq2 / stadtgarten_seq2，出处见 [results/voxel_slam.md](results/voxel_slam.md)。
+
+`ros/star_slam` 里自己写的后端（路线 R2）没有超过 FAST-LIO2，不属于这两种模式。它保留为实验代码，入口是 `star run star_slam` 和 `launch/star_slam_backend.launch`。
+
+## 2. 核实结果（读源码）
+
+| 事项 | 结果 |
+|---|---|
+| FAST-LIO2 每帧输出 | `/Odometry`（`nav_msgs/Odometry`，IMU 位姿，时间戳是扫描结束时刻）、`/cloud_registered`（世界系点云）、TF `camera_init → body` |
+| Voxel-SLAM 每帧输出 | 只有 TF `camera_init → aft_mapped` 和 `/map_scan`（世界系的当前扫描），**时间戳都是发布时刻**（`ros::Time::now()`，`voxelslam.cpp:28`、`voxelslam.hpp:38`），不是扫描时刻。没有里程计话题 |
+| Voxel-SLAM 初始化期间 | 也在发布 TF（`voxelslam.cpp:1255`）。初始化失败重置后，坐标系从头再来 |
+| Voxel-SLAM 怎么结束 | 参数 `/finish` 置真（`voxelslam.cpp:1483`），它做最后一次全局优化，写出 `alidarState.txt` |
+| 两个上游订阅的雷达消息 | 都是 `livox_ros_driver/CustomMsg`（驱动第 1 版）。Mid-360 的官方驱动是 `livox_ros_driver2`，消息字段相同、包名不同 |
+| IMU 加速度单位 | 两个上游都能识别单位是 g 的情况（FAST-LIO2 按静止时的模长归一；Voxel-SLAM 在话题名是 `/livox/imu` 且模长 < 2 时乘 9.8，`ekf_imu.hpp:202`） |
+
+## 3. 统一接口
+
+不管哪种模式，使用者只看下面这些。实现是一个小节点（可执行文件 `star_slam_interface`，源码 `ros/star_slam/src/star_slam_interface.cpp`，节点名 `star_slam`），它订阅上游的原生输出，换成统一的名字再发布；不参与估计，不改上游。
+
+**启动**
+
+```
+roslaunch star_slam star_slam.launch mode:=slam config:=<配置文件>
+roslaunch star_slam star_slam.launch mode:=lio  config:=<配置文件>
+```
+
+**输入**（话题名在配置文件里）
+
+| 话题 | 类型 |
+|---|---|
+| `/livox/lidar` | `livox_ros_driver/CustomMsg`，带逐点时间 |
+| `/livox/imu` | `sensor_msgs/Imu` |
+
+**输出**
+
+| 名字 | 类型 | 内容 |
+|---|---|---|
+| `/star_slam/odometry` | `nav_msgs/Odometry` | 每帧扫描一个 IMU 位姿，`world → imu`。速度不提供（全 0） |
+| `/star_slam/cloud_registered` | `sensor_msgs/PointCloud2` | 当前扫描，世界系，已去畸变。有人订阅时才发布 |
+| TF | | `world → imu`（坐标系名可用参数改） |
+| `/star_slam/status` | `std_msgs/String`（JSON），1 Hz（墙上时钟） | `mode`、`poses` 和 `clouds`（已发布的个数）、`rate_hz`（最近 2 s 的位姿频率）、`age_s`（距上一个位姿多久）、`max_step_m`（最近 2 s 相邻位姿的最大位移） |
+| `/star_slam/finish` | 服务 `std_srvs/Trigger` | `slam`：触发最后的全局优化并写出最终位姿和逐帧点云。`lio`：没有可做的，直接返回 |
+
+**两种模式下不一样的地方**（接口没有抹平，使用者需要知道）
+
+| | `slam` | `lio` |
+|---|---|---|
+| 位姿的时间戳 | **发布时刻**（扫描结束 + 处理时间）。上游不给扫描时刻，不改上游就拿不到 | 扫描结束时刻 |
+| 位姿协方差 | 不提供（全 0） | FAST-LIO2 滤波器的协方差 |
+| 世界系 z 轴 | 竖直向上 | 取决于启动时 IMU 的朝向 |
+| 当前扫描的点云 | 降采样后的点（smoke 片段里每帧几百到几千点） | 完整的去畸变扫描（每 3 个点取 1 个） |
+| 初始化期间 | 有位姿输出。初始化失败会重置，重置后位姿从 `(0, 0, 30)` 重新开始（`voxelslam.cpp:1301`），所以开头可能有 30 m 的跳变，世界系原点也可能在 z = 30 m | — |
+
+世界系 z 轴的差别以后要抹平（让 `lio` 也按重力摆正），这次没有做。
+
+## 4. 离线验证走同一条路径
+
+`star run slam|lio --seq <序列>`：容器里用**同一个 launch 文件**启动，录下 `/star_slam/odometry`，评测的就是这个话题上的位姿。`slam` 模式下结束时调用的也是 `/star_slam/finish` 服务。
+
+| 命令 | 用途 |
+|---|---|
+| `star run slam\|lio --seq <序列>` | 数据集序列，之后 `star eval` |
+| `star run slam\|lio --bag <文件>` | 自己录的 bag（真机数据）。没有检查点，不能 `star eval`；输出轨迹、地图、路径长度和首尾距离 |
+| `star live slam\|lio` | 接实时传感器：容器用宿主机网络，启动同一个 launch，录下接口话题；Ctrl-C 时收尾并导出 |
+
+原来的 `star run voxel_slam`、`star run fast_lio` 保留：它们直接读上游的原生输出，是之前所有结果的来源，用来和新路径对数。
+
+离线回放时 `slam` 模式用仿真时间（`rosbag play --clock`），这样「发布时刻」落在数据的时间轴上，再对到扫描结束时刻（和 `star run voxel_slam` 的做法相同）。`lio` 模式不需要，用墙上时间，和之前一样。
+
+验收标准：两条验收序列上，新路径的结果和原路径在重复运行的波动范围内一致；交叉验证 OK。
+
+## 5. 验证结果
+
+全部数字和运行名在 [results/modes.md](results/modes.md)。摘要（2026-12-15，1 倍速，空闲机器，交叉验证全部 OK）：
+
+| | `slam` 实时 / 最终（对齐 B，m） | `lio`（对齐 B，m） |
+|---|---|---|
+| construction_seq2，原路径基线 | 0.050–0.051 / 0.040 | 0.044–0.046 |
+| construction_seq2，新路径 | 0.050 / 0.040（1 次） | 0.043、0.044、0.048（3 次） |
+| stadtgarten_seq2，原路径基线 | 0.179 / 0.145 | 0.218–0.219 |
+| stadtgarten_seq2，新路径 | 0.179 / 0.145（1 次） | 0.214（1 次） |
+
+- 验收标准满足：`slam` 模式和基线逐项相同；`lio` 模式在 FAST-LIO2 自己重复运行的波动之内。
+- 第一轮没有满足：新路径回放开头丢了约 50 ms 的消息，stadtgarten_seq2 的 `slam` 结果是 0.157 / 0.148 m，重置 4 次而不是 17 次。修法是 `rosbag play -d 2`（`docker/ros/run_mode.py`）。
+- 由此看到 Voxel-SLAM 的初始化对开头几十毫秒的数据敏感。真机上这一点避不开，见 [real_robot.md](real_robot.md) 第 7 节。
+- `star live` 和 `--bag` 只用改写成第 2 版驱动格式的 smoke 片段排演过，没有接过传感器。
+
+## 6. 没有等确认就定下来的地方
+
+这次是按「把代码框架搭好，做好调用接口」直接实现的，计划没有先经过确认。下面几项是自己定的，评审时请看，要改现在改代价最小：
+
+| 项目 | 现在的做法 | 另一种做法 |
+|---|---|---|
+| 接口的形式 | 另起一个节点转发上游的输出，上游不改 | 给上游打补丁，直接发布统一的话题（能拿到 `slam` 的扫描时刻，但要维护补丁） |
+| 话题和坐标系的名字 | `/star_slam/...`，`world → imu` | 按 star-nav 的约定来（接 star-nav 推迟了，没有对过） |
+| 位姿是谁的 | IMU 的位姿 | 机器人本体的位姿（要外参） |
+| 两种模式不一样的地方 | 写在第 3 节，不抹平 | 抹平（`lio` 按重力摆正、`slam` 丢掉初始化期间的位姿） |
+| 状态 | JSON 字符串 | 自定义消息类型 |
+| `star live` 的网络 | 容器用宿主机网络，ROS master 由使用者指定 | 容器里自己带驱动（镜像里现在没有 Livox 驱动） |
+| 旧命令 | `star run fast_lio\|voxel_slam\|star_slam` 保留，作为基线 | 删掉，只留两种模式 |

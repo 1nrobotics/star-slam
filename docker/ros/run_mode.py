@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run one of the two modes (slam = Voxel-SLAM, lio = FAST-LIO2) inside the container.
+"""Run one of the modes (slam = Voxel-SLAM, lio = FAST-LIO2, star = FAST-LIO2 + our back end)
+inside the container.
 
 Both go through launch/star_slam.launch, the same file a robot uses, and are observed only
 through the interface topics (docs/modes.md).
@@ -14,9 +15,11 @@ slam mode with --bag runs on the bag clock (rosbag play --clock): Voxel-SLAM sta
 with ros::Time::now(), and only on the bag clock can they be matched to scans afterwards.
 
 Outputs in --out: record.bag (/star_slam/odometry, /star_slam/status, optionally
-/star_slam/cloud_registered), raw.bag (--record-raw: the sensor topics), resources.csv,
-star_slam.log, run_info.json, and what the upstream node writes itself
-(voxel_slam/<session>/..., fast_lio/Log/...).
+/star_slam/cloud_registered; star: also FAST-LIO2's /Odometry and, with --bag or
+--record-cloud, /cloud_registered_body), raw.bag (--record-raw: the sensor topics),
+resources.csv (the upstream node; star: also resources_backend.csv), star_slam.log,
+run_info.json, and what the nodes write themselves (voxel_slam/<session>/..., fast_lio/Log/...,
+star: star_slam/ with the back end's poses, keyframes, loops, timing and map.pcd).
 """
 import argparse
 import json
@@ -37,10 +40,11 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
-from run_fast_lio import sample_resources, stop, wait_master
+from run_fast_lio import RECORD_TOPICS, sample_resources, stop, wait_master
 
 UPSTREAM = {"slam": {"process": "voxelslam", "section": "General"},
-            "lio": {"process": "fastlio_mapping", "section": "common"}}
+            "lio": {"process": "fastlio_mapping", "section": "common"},
+            "star": {"process": "fastlio_mapping", "section": "common", "backend": "star_slam_node"}}
 
 
 def node_pid(launch, name, timeout=30.0):
@@ -70,7 +74,8 @@ def state_files(save_path, bagname):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", required=True, choices=sorted(UPSTREAM))
-    ap.add_argument("--config", required=True)
+    ap.add_argument("--config", required=True, help="parameters of the upstream node (star: FAST-LIO2's)")
+    ap.add_argument("--backend-config", help="star: the back end's parameters")
     ap.add_argument("--out", required=True)
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--bag")
@@ -83,6 +88,8 @@ def main():
     ap.add_argument("--finish-timeout", type=float, default=3600.0,
                     help="slam: s to wait for the final global optimisation and the pose file")
     args = ap.parse_args()
+    if (args.mode == "star") != bool(args.backend_config):
+        ap.error("--backend-config is for the star mode, and it needs one")
     os.makedirs(args.out, exist_ok=True)
     with open(args.config) as f:
         cfg = yaml.safe_load(f)
@@ -90,6 +97,9 @@ def main():
     sensor_topics = [sec["lid_topic"], sec["imu_topic"]]
     if args.mode == "slam":
         os.makedirs(sec["save_path"], exist_ok=True)
+    backend_dir = os.path.join(args.out, "star_slam")
+    if args.mode == "star":
+        os.makedirs(backend_dir, exist_ok=True)
 
     result = {"mode": args.mode, "live": args.live, "sensor_topics": sensor_topics}
     if args.bag:
@@ -120,8 +130,10 @@ def main():
     try:
         wait_master()
         sim_time = bool(args.bag) and args.mode == "slam"
-        launch = subprocess.Popen(["roslaunch", "star_slam", "star_slam.launch", f"mode:={args.mode}",
-                                   f"config:={args.config}", f"sim_time:={str(sim_time).lower()}"],
+        launch_args = [f"mode:={args.mode}", f"config:={args.config}", f"sim_time:={str(sim_time).lower()}"]
+        if args.mode == "star":
+            launch_args += [f"backend_config:={args.backend_config}", f"out_dir:={backend_dir}", "record_realtime:=true"]
+        launch = subprocess.Popen(["roslaunch", "star_slam", "star_slam.launch"] + launch_args,
                                   stdout=log, stderr=subprocess.STDOUT, cwd=args.out)
         procs.append(launch)
         rospy.init_node("star_runner", anonymous=True, disable_signals=True)
@@ -141,6 +153,8 @@ def main():
         rec_topics = ["/star_slam/odometry", "/star_slam/status"]
         if args.record_cloud:
             rec_topics.append("/star_slam/cloud_registered")
+        if args.mode == "star":  # FAST-LIO2's own output, for traj_fast_lio.tum and the frames
+            rec_topics += RECORD_TOPICS if (args.bag or args.record_cloud) else RECORD_TOPICS[:1]
         rec = subprocess.Popen(["rosbag", "record", "-b", "2048", "-O", os.path.join(args.out, "record.bag")]
                                + rec_topics, stdout=log, stderr=subprocess.STDOUT)
         procs.append(rec)
@@ -150,9 +164,14 @@ def main():
                                    + sensor_topics, stdout=log, stderr=subprocess.STDOUT)
             procs.append(raw)
         halt = threading.Event()
-        sampler = threading.Thread(target=sample_resources,
-                                   args=(upstream, os.path.join(args.out, "resources.csv"), halt))
-        sampler.start()
+        samplers = [threading.Thread(target=sample_resources,
+                                     args=(upstream, os.path.join(args.out, "resources.csv"), halt))]
+        if args.mode == "star":
+            backend = types.SimpleNamespace(pid=node_pid(launch, UPSTREAM["star"]["backend"]))
+            samplers.append(threading.Thread(target=sample_resources,
+                                             args=(backend, os.path.join(args.out, "resources_backend.csv"), halt)))
+        for th in samplers:
+            th.start()
         time.sleep(3.0)  # let subscribers connect before the first message
 
         t_start = time.time()
@@ -203,7 +222,8 @@ def main():
         time.sleep(1.5)  # one more status message
         stop(launch)  # FAST-LIO2 writes Log/ on exit
         halt.set()
-        sampler.join()
+        for th in samplers:
+            th.join()
         time.sleep(2.0)
         stop(rec)
         result.update(odometry_received=count["n"], launch_exit=launch.returncode, signals=signals["n"],

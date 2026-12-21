@@ -148,7 +148,11 @@ ROS master：`star live` 发现没有 master 时会自己起一个，但它退�
 
 ```
 roslaunch star_slam star_slam.launch mode:=slam config:=<配置文件>
+# star 模式（FAST-LIO2 + 我们的后端）：
+roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> backend_config:=<后端的配置> out_dir:=<目录>
 ```
+
+`star` 模式不设 `out_dir` 时不写任何文件（`finish` 只做最后的优化）；设了的话，`finish` 和 Ctrl-C 退出时写出逐帧位姿、关键帧、回环、耗时和 `map.pcd`。`star live star` 会设成运行目录下的 `star_slam/`。
 
 坐标系名（默认 `world`、`imu`）和是否发布 TF 可以用这个 launch 的参数改；`star live` 没有开放这几个参数。两个上游自己还会发布 TF `camera_init → aft_mapped`（Voxel-SLAM）和 `camera_init → body`（FAST-LIO2），机器人的 TF 树里不要有同名的坐标系。
 
@@ -157,8 +161,9 @@ roslaunch star_slam star_slam.launch mode:=slam config:=<配置文件>
 | 文件 | 内容 |
 |---|---|
 | `traj_imu.tum` | 实时轨迹，就是 `/star_slam/odometry` 上发布过的每一个位姿 |
-| `traj_final.tum` | 只有 `slam`：最后的全局优化之后的全部位姿 |
-| `map.pcd` | 地图（0.1 m 体素）。`lio` 模式要加 `--record-cloud` 才有 |
+| `traj_final.tum` | `slam`：最后的全局优化之后的全部位姿；`star`：结束时位姿图里的全部位姿 |
+| `traj_fast_lio.tum`、`star_slam/` | 只有 `star`：FAST-LIO2 自己的轨迹；后端的文件和 `star_slam/map.pcd`（按最终位姿拼的地图） |
+| `map.pcd` | 地图（0.1 m 体素）。`lio` 模式要加 `--record-cloud` 才有；`star` 模式加了 `--record-cloud` 时是按 FAST-LIO2 位姿拼的 |
 | `raw.bag` | 原始传感器数据（`--record-raw`） |
 | `record.bag` | 接口话题的录像 |
 | `run_info.json` | 位姿数、每条轨迹的统计、收尾是否成功 |

@@ -41,6 +41,16 @@ struct BackendParams {
   PoseGraphParams graph;
 };
 
+// What the node reports in its status message.
+struct BackendStats {
+  int keyframes = 0;     // created so far
+  int processed = 0;     // went through local mapping
+  int in_graph = 0;      // in the pose graph
+  int queue = 0;         // waiting for the worker thread
+  int loops = 0;         // accepted loop closures
+  double last_ms = 0;    // wall time the worker spent on the newest processed keyframe
+};
+
 class Backend {
  public:
   explicit Backend(const BackendParams &params);
@@ -51,11 +61,17 @@ class Backend {
   Pose add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud);
 
   // Processes everything that is pending, puts all keyframes into the pose graph and writes
-  // scan_poses.txt, keyframes.txt, loops.txt and timing.csv into `out_dir`.
+  // scan_poses.txt, keyframes.txt, loops.txt and timing.csv into `out_dir` (nothing is written
+  // when it is empty).
   void finish(const std::string &out_dir);
+
+  // The keyframe clouds placed with their pose-graph poses, one point per `voxel` (the centroid
+  // of the points in it), as a binary PCD. Call after finish(). Returns the number of points.
+  size_t write_map(const std::string &path, double voxel) const;
 
   int keyframes() const;
   int loops_accepted() const;
+  BackendStats stats() const;
 
  private:
   struct Scan {
@@ -103,6 +119,7 @@ class Backend {
   std::deque<std::pair<int, double>> queue_;  // keyframe index, wall time when queued
   Pose correction_ = Pose::Identity();        // world_T_odom for the newest processed keyframe
   bool stop_ = false, busy_ = false;
+  double last_ms_ = 0;                // guarded by mu_
 
   // Owned by the worker thread; kfs_ is appended under mu_ by add_scan (deque: stable refs).
   std::deque<Keyframe> kfs_;

@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <unordered_map>
 
 #include <pcl/common/transforms.h>
 #include <pcl/filters/voxel_grid.h>
+#include <pcl/io/pcd_io.h>
 
 namespace star_slam {
 
@@ -106,6 +108,8 @@ void Backend::worker() {
     Timing &done = timing_.back();
     done.queue_ms = tm.queue_ms;
     done.total_ms = now_ms() - t0;
+    std::lock_guard<std::mutex> lk(mu_);
+    last_ms_ = done.total_ms;
   }
 }
 
@@ -162,7 +166,10 @@ void Backend::process(int k) {
       for (size_t i = tm.fixed; i < ids.size(); i++) kfs_[ids[i]].local = poses[i];
     }
   }
-  processed_ = k + 1;
+  {
+    std::lock_guard<std::mutex> lk(mu_);  // read by stats()
+    processed_ = k + 1;
+  }
 
   // The first keyframe of the next window is held fixed there, so it and everything older
   // will not change any more: hand them to the pose graph.
@@ -271,6 +278,7 @@ void Backend::finish(const std::string &out_dir) {
       if (f % prm_.loop.every_n_keyframes == 0) try_loop(f, tm);
   }
   refresh_correction();
+  if (out_dir.empty()) return;
 
   std::lock_guard<std::mutex> lk(mu_);
   std::ofstream f(out_dir + "/scan_poses.txt");
@@ -317,6 +325,58 @@ void Backend::finish(const std::string &out_dir) {
        << t.total_ms << ',' << t.ba.optimized << ',' << t.ba.planes << ',' << t.ba.min_planes_per_frame << ','
        << t.ba.iterations << ',' << t.ba.accepted_steps << ',' << t.ba.residual_before << ','
        << t.ba.residual_after << ',' << t.ba.mean_gain_ratio << ',' << t.ba.point_sigma << ',' << t.ba.prior_after << '\n';
+}
+
+size_t Backend::write_map(const std::string &path, double voxel) const {
+  struct Sum {
+    Eigen::Vector3d p = Eigen::Vector3d::Zero();
+    int n = 0;
+  };
+  // A hash of voxel indices rather than pcl::VoxelGrid, whose int32 index overflows (and then
+  // does not filter) for maps of more than about 130 m on each side at 0.1 m.
+  struct Hash {
+    size_t operator()(const Eigen::Vector3i &v) const {
+      return (size_t(v.x()) * 73856093u) ^ (size_t(v.y()) * 19349663u) ^ (size_t(v.z()) * 83492791u);
+    }
+  };
+  struct Eq {
+    bool operator()(const Eigen::Vector3i &a, const Eigen::Vector3i &b) const { return a == b; }
+  };
+  std::unordered_map<Eigen::Vector3i, Sum, Hash, Eq> grid;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const Keyframe &kf : kfs_) {
+      if (!kf.in_graph) continue;
+      const Eigen::Matrix3d R = kf.world.linear();
+      const Eigen::Vector3d t = kf.world.translation();
+      for (const auto &q : kf.cloud->points) {
+        const Eigen::Vector3d p = R * q.getVector3fMap().cast<double>() + t;
+        Sum &s = grid[(p / voxel).array().floor().cast<int>().matrix()];
+        s.p += p;
+        s.n++;
+      }
+    }
+  }
+  Cloud map;
+  map.reserve(grid.size());
+  for (const auto &kv : grid) {
+    const Eigen::Vector3d c = kv.second.p / kv.second.n;
+    map.push_back(pcl::PointXYZ(c.x(), c.y(), c.z()));
+  }
+  if (!map.empty()) pcl::io::savePCDFileBinary(path, map);
+  return map.size();
+}
+
+BackendStats Backend::stats() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  BackendStats s;
+  s.keyframes = kfs_.size();
+  s.processed = processed_;
+  s.in_graph = graph_n_;
+  s.queue = queue_.size();
+  s.loops = loops_accepted_;
+  s.last_ms = last_ms_;
+  return s;
 }
 
 int Backend::keyframes() const {

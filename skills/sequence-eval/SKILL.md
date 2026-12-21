@@ -35,7 +35,7 @@ star run slam --seq smoke           # slam 模式（Voxel-SLAM），经 star_sla
 star run lio --seq smoke            # lio 模式（FAST-LIO2），同上
 star run voxel_slam --seq smoke     # 基线：直接读 Voxel-SLAM 的原生输出
 star run fast_lio --seq smoke       # 基线：直接读 FAST-LIO2 的原生输出
-star run star_slam --seq smoke      # FAST-LIO2 + 自己的后端（实验性）
+star run star --seq smoke           # star 模式：FAST-LIO2 + 自己的后端，同一个 launch 和统一接口
 ```
 
 `slam` / `lio` 是系统对外的两种模式（[docs/modes.md](../../docs/modes.md)），改了 `ros/star_slam` 的 launch 或接口节点、`docker/ros/run_mode.py`、`star/methods/modes.py` 之后跑这两个。`voxel_slam` / `fast_lio` 不经过接口，是以前所有结果的来源，用来对数：同一条序列上两条路径的结果应该在重复运行的波动之内。
@@ -57,7 +57,7 @@ Voxel-SLAM 的完成标志：`traj_imu.tum`（实时）、`traj_final.tum`（最
 
 自己录的 bag 用 `star run slam|lio --bag <文件>`：没有检查点，不能做第 4 步，只能看上面打印的统计。接实时传感器用 `star live slam|lio`，步骤和排演方法见 [docs/real_robot.md](../../docs/real_robot.md)。
 
-star_slam 的完成标志：`traj_imu.tum`、`traj_fast_lio.tum`、`traj_final.tum` 和 `star_slam/keyframes.txt`；`run_info.json` 里 `star_slam_odometry_received` 等于 `odometry_received`。比较后端有没有用时，拿同一次运行的 `eval_fast_lio` 和 `eval_final` 比，不要和另一次 FAST-LIO2 运行比。只想重跑后端时用 `star run star_slam --replay <带 record.bag 的 run>`（原运行要加 `--keep-record`）。回放的输入相同，结果就完全相同；比较两次回放前先确认两边的 `star_slam_odometry_received` 相等（少收一条，关键帧就整体错开一帧，局部 BA 的结果会差约 0.005 m）。
+`star` 的完成标志：`traj_imu.tum`、`traj_fast_lio.tum`、`traj_final.tum`、`star_slam/keyframes.txt` 和 `star_slam/map.pcd`；`run_info.json` 里 `launch_exit` 为 0，`status.queue` 为 0。改了 `ros/star_slam` 的后端节点、`launch/star_slam.launch` 的 `star` 部分之后跑它。比较后端有没有用时，拿同一次运行的 `eval_fast_lio` 和 `eval_final` 比，不要和另一次 FAST-LIO2 运行比。只想重跑后端时用 `star run star_slam --replay <带 record.bag 的 run>`（原运行要加 `--keep-record`）。回放的输入相同，结果就完全相同；比较两次回放前先确认两边的 `star_slam_odometry_received` 相等（少收一条，关键帧就整体错开一帧，局部 BA 的结果会差约 0.005 m）。
 
 1 倍速运行时机器上不要有别的重负载（构建、HBA、另一个运行）：FAST-LIO2 来不及处理就会丢精度（construction_seq2 上出现过 0.046 → 0.119 m）。`eval/summary.json` 的 `performance.frame_ms.max` 超过 100 ms 时这次运行不能用。
 

@@ -171,3 +171,17 @@
   - `docs/lightning_lm_notes.md` 第 7 节的 6 件事（对比用的镜像和驱动放在哪、成功率的定义、高度过滤、空扫描、取哪条轨迹、离线对 1×），定了才能做正式的对比运行
   - stadtgarten_seq1 的漂移、30 Hz 开头跑飞、回环认错的原因都没有查
   - 2026-12-17 留下的问题没有变化
+
+## 2026-12-21
+
+- 「把代码库改成公开的，然后开始用 C++ 写这个可以部署的 slam 节点，然后单独开一个分支」：问了两件事，答复是 R2 后端做成可部署的节点、`mode:=star`、只给一个位姿；删掉带 mp4 的分支后公开
+  - 分支 `feature/star-slam-node`（从 `feature/tudorun` 开出）。计划和核实结果：[star_slam_node.md](star_slam_node.md)
+  - 第三种模式 `star`：`roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2> backend_config:=<后端>`，`star run star`、`star live star` 都走它。输出和另外两种模式同名同义，状态里多了关键帧、积压、回环、修正跳变和重置次数。不设 `out_dir` 不写文件；`finish` 另外写 `map.pcd`；输入时间倒退时后端重来
+  - 估计逻辑没动：同一份录像回放，三条序列上最终轨迹、局部轨迹、关键帧和旧节点逐字节相同。实时位姿有 10 帧左右差 1 cm 量级，旧节点自己重复一次也一样（线程时序）
+  - smoke 完整运行 0.051 m、`star live star` 排演 0.049 m，交叉验证都 OK；各跑 1 次。时间倒退的情况用 live 播两遍试过 1 次
+  - `ros/star_slam/LICENSE` 放了 GPL-2.0 全文（根目录是 Apache-2.0）
+  - `pytest` 66 通过（新加 3 个：`star` 模式的导出和配置）
+- 没解决 / 要问的：
+  - 两条验收序列没有用 `star` 模式做 1 倍速完整运行
+  - 后端内存没有上限，长时间运行没有测；真机没有
+  - 见 [star_slam_node.md](star_slam_node.md) 第 4 节末尾

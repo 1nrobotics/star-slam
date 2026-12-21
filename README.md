@@ -79,7 +79,7 @@ python -m star.eval.ate <run_id> --gt <真值.tum> --lever X Y Z   # 和真值�
 star live slam                                          # 接实时传感器，Ctrl-C 结束并导出，见 docs/real_robot.md
 star run voxel_slam --seq construction_seq2             # 基线：不经过统一接口，直接读上游输出
 star run fast_lio --seq construction_seq2               # 同上
-star run star_slam --seq construction_seq2              # FAST-LIO2 + 自己的后端（实验性）
+star run star --seq construction_seq2                   # star 模式：FAST-LIO2 + 自己的后端（R2），见 docs/star_slam_node.md
 star refine hba <run_id>                                # 对一次运行做离线全局 BA（HBA），结果不稳定，见报告
 star eval <run_id>                                      # 检查点误差、RTK 对比，并与官方评测脚本交叉验证
 star report <run_id> ...                                # 生成 Markdown 汇总表
@@ -89,7 +89,7 @@ star convert in_ros2 out.bag --rename /robot1/livox/imu:/livox/imu --livox-merge
 
 `--seq all` 会依次跑完全部 4 条序列；`--seq smoke` 跑 CI 用的 145 s 片段。
 
-在机器人上（容器内）启动的是同一个文件：`roslaunch star_slam star_slam.launch mode:=slam|lio config:=<配置>`，输出 `/star_slam/odometry`、`/star_slam/cloud_registered`、TF `world → imu`、`/star_slam/status` 和服务 `/star_slam/finish`。
+在机器人上（容器内）启动的是同一个文件：`roslaunch star_slam star_slam.launch mode:=slam|lio|star config:=<配置>`（`star` 另加 `backend_config:=<后端配置>`），输出 `/star_slam/odometry`、`/star_slam/cloud_registered`、TF `world → imu`、`/star_slam/status` 和服务 `/star_slam/finish`。
 
 ## 运行目录
 
@@ -122,4 +122,4 @@ star convert in_ros2 out.bag --rename /robot1/livox/imu:/livox/imu --livox-merge
 
 ## 许可证
 
-本仓库的 Python 工具采用 Apache-2.0；`ros/star_slam` 链接了 BALM，按 GPL-2.0。上游代码和数据集的许可证见 `docs/licenses.md`：Voxel-SLAM、FAST_LIO、BALM 和 HBA 是 GPL-2.0，数据集是 CC BY 4.0。
+本仓库的 Python 工具采用 Apache-2.0（根目录 `LICENSE`）；`ros/star_slam` 链接了 BALM，按 GPL-2.0（`ros/star_slam/LICENSE`）。上游代码和数据集的许可证见 `docs/licenses.md`：Voxel-SLAM、FAST_LIO、BALM 和 HBA 是 GPL-2.0，RTK-SLAM 数据集是 CC BY 4.0，TudoRun 是 AGPL-3.0。

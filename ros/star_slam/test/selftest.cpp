@@ -5,6 +5,7 @@
 #include <random>
 
 #include <pcl/common/transforms.h>
+#include <pcl/io/pcd_io.h>
 
 #include "star_slam/backend.h"
 #include "star_slam/local_ba.h"
@@ -246,7 +247,13 @@ static void test_backend() {
     truth.push_back(pose(1.5 + 0.15 * i, 2 + 0.05 * i, 1.2, 2 * i));
     backend.add_scan(100 + 0.1 * i, truth[i], room_scan(truth[i], 6000, 0.01));
   }
-  backend.finish("/tmp");
+  backend.finish("");  // empty: process everything, write nothing
+  // 20 keyframes of a 6000-point scan of the same room: the map is the room once, at 0.1 m.
+  const size_t map_points = backend.write_map("/tmp/star_slam_selftest_map.pcd", 0.1);
+  Cloud map;
+  const bool loaded = pcl::io::loadPCDFile("/tmp/star_slam_selftest_map.pcd", map) == 0;
+  CHECK(loaded && map.size() == map_points && map_points > 1000 && map_points < 20 * 6000,
+        "map of the keyframes: %zu points written, %zu read back", map_points, map.size());
   const Pose last = backend.add_scan(106.0, truth.back(), room_scan(truth.back(), 6000, 0.01));
   error(truth.back(), last, t, r);
   worst = t;

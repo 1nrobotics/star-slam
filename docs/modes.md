@@ -16,7 +16,7 @@
 
 精度是 construction_seq2 / stadtgarten_seq2，出处见 [results/voxel_slam.md](results/voxel_slam.md)。
 
-`ros/star_slam` 里自己写的后端（路线 R2）没有超过 FAST-LIO2，不属于这两种模式。它保留为实验代码，入口是 `star run star_slam` 和 `launch/star_slam_backend.launch`。
+2026-12-21 补充：第三种模式 `star` = FAST-LIO2（未修改）+ `ros/star_slam` 里我们自己写的后端（路线 R2：关键帧、回环、位姿图）。精度没有超过 FAST-LIO2（[results/star_slam.md](results/star_slam.md)），做成模式是为了能上机（[star_slam_node.md](star_slam_node.md)）。它和另外两种模式同一个 launch、同一套输出；下文的表只写 `slam` 和 `lio` 时，`star` 和 `lio` 相同，差别见第 3 节末尾。
 
 ## 2. 核实结果（读源码）
 
@@ -69,15 +69,33 @@ roslaunch star_slam star_slam.launch mode:=lio  config:=<配置文件>
 
 世界系 z 轴的差别以后要抹平（让 `lio` 也按重力摆正），这次没有做。
 
+**`star` 模式**（2026-12-21）：
+
+```
+roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> backend_config:=<后端的配置> [out_dir:=<目录>]
+```
+
+| | `star` |
+|---|---|
+| 位姿 | 后端的修正量 × FAST-LIO2 的位姿，每帧一个。**回环成立时会跳**（和 `slam` 一样），中间不跳不漂 |
+| 时间戳、协方差 | 和 `lio` 相同：扫描结束时刻；FAST-LIO2 的滤波协方差，没有按修正量旋转 |
+| 世界系 | FAST-LIO2 的世界系（开机时的 IMU 系，不按重力摆正），回环后按修正量变 |
+| 当前扫描的点云 | FAST-LIO2 的去畸变扫描（IMU 系）按发布的位姿变到世界系 |
+| 输出来自 | 后端节点 `star_slam_node` 自己（不经过 `star_slam_interface`），节点名同样是 `star_slam` |
+| `/star_slam/status` 多出的字段 | `keyframes`、`queue`（等后端处理的关键帧）、`loops`（接受的回环）、`backend_ms`（最新一个关键帧的处理耗时）、`max_jump_m`（上一秒内修正量让位姿跳了多远）、`resets` |
+| `/star_slam/finish` | 处理完积压，位姿图再优化一次；设了 `out_dir` 时写出逐帧位姿、关键帧、回环、耗时和 `map.pcd`（关键帧点云按最终位姿拼接，0.1 m）。不设就什么文件都不写 |
+| 输入时间倒退 | 后端清空重来（世界系随之换掉），`resets` 加 1 |
+| 不跳的位姿 | 不提供（2026-12-21 确认只给一个位姿）。需要时直接订阅 FAST-LIO2 的 `/Odometry` |
+
 ## 4. 离线验证走同一条路径
 
-`star run slam|lio --seq <序列>`：容器里用**同一个 launch 文件**启动，录下 `/star_slam/odometry`，评测的就是这个话题上的位姿。`slam` 模式下结束时调用的也是 `/star_slam/finish` 服务。
+`star run slam|lio|star --seq <序列>`：容器里用**同一个 launch 文件**启动，录下 `/star_slam/odometry`，评测的就是这个话题上的位姿。`slam` 模式下结束时调用的也是 `/star_slam/finish` 服务。
 
 | 命令 | 用途 |
 |---|---|
-| `star run slam\|lio --seq <序列>` | 数据集序列，之后 `star eval` |
-| `star run slam\|lio --bag <文件>` | 自己录的 bag（真机数据）。没有检查点，不能 `star eval`；输出轨迹、地图、路径长度和首尾距离 |
-| `star live slam\|lio` | 接实时传感器：容器用宿主机网络，启动同一个 launch，录下接口话题；Ctrl-C 时收尾并导出 |
+| `star run slam\|lio\|star --seq <序列>` | 数据集序列，之后 `star eval` |
+| `star run slam\|lio\|star --bag <文件>` | 自己录的 bag（真机数据）。没有检查点，不能 `star eval`；输出轨迹、地图、路径长度和首尾距离 |
+| `star live slam\|lio\|star` | 接实时传感器：容器用宿主机网络，启动同一个 launch，录下接口话题；Ctrl-C 时收尾并导出 |
 
 原来的 `star run voxel_slam`、`star run fast_lio` 保留：它们直接读上游的原生输出，是之前所有结果的来源，用来和新路径对数。
 
@@ -113,4 +131,4 @@ roslaunch star_slam star_slam.launch mode:=lio  config:=<配置文件>
 | 两种模式不一样的地方 | 写在第 3 节，不抹平 | 抹平（`lio` 按重力摆正、`slam` 丢掉初始化期间的位姿） |
 | 状态 | JSON 字符串 | 自定义消息类型 |
 | `star live` 的网络 | 容器用宿主机网络，ROS master 由使用者指定 | 容器里自己带驱动（镜像里现在没有 Livox 驱动） |
-| 旧命令 | `star run fast_lio\|voxel_slam\|star_slam` 保留，作为基线 | 删掉，只留两种模式 |
+| 旧命令 | `star run fast_lio\|voxel_slam` 保留，作为基线；`star run star_slam` 只剩 `--replay`（2026-12-21，完整运行改成 `star` 模式） | 删掉，只留模式 |

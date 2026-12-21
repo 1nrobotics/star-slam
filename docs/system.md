@@ -2,7 +2,7 @@
 
 2026-12-14。本文描述**现在能运行的系统**：定位算法是港大 MARS 的 Voxel-SLAM（原样封装，路线 R1），外面是本仓库的运行和验证工具。精度见 [results/voxel_slam.md](results/voxel_slam.md)，路线选择的来由见 [routes.md](routes.md)。
 
-2026-12-15 补充：系统有两种模式，`slam`（Voxel-SLAM）和 `lio`（FAST-LIO2），用同一个 launch 文件启动，对外是同一套话题。本文第 2–5 节讲的是 `slam` 模式内部；两种模式的差别和统一接口见 [modes.md](modes.md)，接真实传感器见 [real_robot.md](real_robot.md)。
+2026-12-15 补充：系统有两种模式，`slam`（Voxel-SLAM）和 `lio`（FAST-LIO2），用同一个 launch 文件启动，对外是同一套话题。2026-12-21 加了第三种 `star`（FAST-LIO2 + 我们的后端，第 7a 节）。本文第 2–5 节讲的是 `slam` 模式内部；两种模式的差别和统一接口见 [modes.md](modes.md)，接真实传感器见 [real_robot.md](real_robot.md)。
 
 模块内部的描述来自我读 Voxel-SLAM `70fc8a28` 的源码（主要是 `voxelslam.cpp`），不是来自论文；拿不准的地方单独标了出来。
 
@@ -132,9 +132,9 @@ star/                    命令行工具（Python，宿主机，不依赖 ROS）
 docker/                  镜像：ROS Noetic + GTSAM 4.0.3 + 上游包 + ros/star_slam
   ros/                     容器内的运行脚本（run_mode.py：两种模式，bag 或实时数据）
 ros/star_slam/           我们自己的 catkin 包                                GPL-2.0
-  launch/star_slam.launch  mode:=slam|lio，启动上游节点和接口节点
-  src/star_slam_interface.cpp   接口节点：上游原生输出 → /star_slam/*
-  src/（其余）、launch/star_slam_backend.launch   R2 后端（实验性，第 7a 节）
+  launch/star_slam.launch  mode:=slam|lio|star，启动上游节点和接口节点（star：FAST-LIO2 和后端节点）
+  src/star_slam_interface.cpp   接口节点：上游原生输出 → /star_slam/*（slam、lio）
+  src/star_slam_node.cpp 和其余   R2 后端（star 模式，第 7a 节）
 configs/rtk_slam/        每个方法一份配置，每个参数标明来源
 third_party/             上游 submodule：Voxel-SLAM、FAST_LIO、livox_ros_driver（只用消息定义）
 patches/                 对上游的补丁（目前为空：两个上游都没有改）
@@ -143,9 +143,9 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 
 上游代码没有任何修改。许可证见 [licenses.md](licenses.md)：Voxel-SLAM 和 FAST_LIO 都是 GPL-2.0，在容器里编译成独立程序；本仓库的 Python 代码不链接它们。
 
-## 7a. star_slam（路线 R2，实验性）
+## 7a. star_slam（路线 R2，`star` 模式）
 
-`ros/star_slam` 是我们自己写的后端，接在未修改的 FAST-LIO2 后面。精度没有超过 FAST-LIO2（[results/star_slam.md](results/star_slam.md)），所以主系统仍然是 Voxel-SLAM；这一节记录它的结构。
+`ros/star_slam` 是我们自己写的后端，接在未修改的 FAST-LIO2 后面。精度没有超过 FAST-LIO2（[results/star_slam.md](results/star_slam.md)），所以主系统仍然是 Voxel-SLAM；这一节记录它的结构。2026-12-21 起它是第三种模式 `star`，和另外两种同一个 launch、同一套输出（[modes.md](modes.md) 第 3 节，计划和核实见 [star_slam_node.md](star_slam_node.md)）。
 
 ```
 /livox/lidar, /livox/imu ─▶ FAST-LIO2（未修改）─▶ /Odometry, /cloud_registered_body
@@ -156,13 +156,13 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
                                       ├ 回环：位姿邻近候选 → GICP 验证
                                       └ 位姿图：GTSAM iSAM2
                                       ▼
-                          /star_slam/odometry = 修正量 × FAST-LIO2 位姿
-                          ~finish 服务：写出全部位姿、关键帧、回环、耗时
+                          /star_slam/odometry = 修正量 × FAST-LIO2 位姿；cloud_registered、status、TF
+                          ~finish 服务：写出全部位姿、关键帧、回环、耗时和 map.pcd（设了 out_dir 时）
 ```
 
 | 项目 | 内容 |
 |---|---|
-| 启动 | `star run star_slam --seq <序列>`；`--replay <run>` 只在一份录下来的 FAST-LIO2 输出上跑后端；`launch/star_slam_backend.launch` 启动同样的两个节点 |
+| 启动 | `roslaunch star_slam star_slam.launch mode:=star …`；离线 `star run star --seq <序列>`、实时 `star live star`，都走这个 launch。`star run star_slam --replay <run>` 只在一份录下来的 FAST-LIO2 输出上跑后端（开发用） |
 | 耦合 | 单向。后端不修正 FAST-LIO2 的地图，FAST-LIO2 的漂移只能事后在位姿上补 |
 | BALM2 的用法 | 只包含 `bavoxel.hpp` 和 `tools.hpp`（一个编译单元），用它的体素划分、代价和 Hessian；LM 循环是自己写的，因为上游的优化函数在平面不够时直接 `exit(0)`，并且不释放八叉树 |
 | 自检 | `star_slam_selftest`（合成数据），镜像构建时运行，不过就构建失败 |

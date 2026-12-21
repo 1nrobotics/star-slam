@@ -86,6 +86,11 @@ class VoxelMap:
         return np.concatenate(self.pts) if self.pts else np.zeros((0, 4), np.float32)
 
 
+def has_topic(record_bag: Path, topic: str) -> bool:
+    with AnyReader([record_bag]) as r:
+        return any(c.topic == topic for c in r.connections)
+
+
 def read_odometry(record_bag: Path, topic: str):
     """Header stamps, positions and quaternions (xyzw) of a nav_msgs/Odometry topic."""
     odo_t, odo_p, odo_q = [], [], []

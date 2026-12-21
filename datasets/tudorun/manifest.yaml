@@ -1,0 +1,99 @@
+# RESPLE "TudoRun" (Unitree Go2 + Livox Mid-360, motion capture), pinned for reproducibility
+# (verified 2026-12-17, see README.md). Licence of the data: AGPL-3.0 (dataset card).
+# Downloaded to $STAR_DATA_ROOT/tudorun/raw at run time, never stored in this repository.
+hf:
+  repo: ASIG-Lab/RESPLE-Dataset
+  revision: a1ee9e53d2a886e73a7449b9c88506609668e6eb
+  url: https://huggingface.co/datasets/ASIG-Lab/RESPLE-Dataset/resolve/{revision}/TudoRun/{path}
+# Topics of the ROS2 bags that we use, and the names they get in the converted ROS1 bags.
+topics:
+  /robot1/livox/lidar: /livox/lidar      # livox_ros_driver2/msg/CustomMsg, 30 Hz
+  /robot1/livox/imu: /livox/imu          # sensor_msgs/msg/Imu, 200 Hz, acceleration in g
+# TudoRun/readme.txt: the ground truth's point in the LiDAR frame (m).
+t_L_gt: [-0.067, -0.043, -0.045]
+# Files common to all sequences, then the files of each sequence (paths under TudoRun/).
+common:
+  readme.txt:
+    size: 139
+    sha256: fee930fdddd9a05f01af70b7da7a4f5c807a5463ad879805972f1be0c597607d
+sequences:
+  TudoRun01:
+    TudoRun01/TudoRun01.db3:
+      size: 213913600
+      sha256: d88d12d93ed2108163cf4387fafb05041c97f7a7432b0e862a0af9403aed4b9f
+    TudoRun01/metadata.yaml:
+      size: 1249
+      sha256: 6f28e44c1a928b175871cb9e63c0aa4f209cf2d6c9d7d6badf74c4a57ab8452c
+    GT/TudoRun01_gt.txt:
+      size: 381587
+      sha256: ed9c2a312b7db00b6e96b9bc2ec8c8832b74535a7d299a5c0d0d3aaab5ed8964
+  TudoRun02:
+    TudoRun02/TudoRun02.db3:
+      size: 326541312
+      sha256: 17e64c407a4e258ee84bc802622f85ac248d4e22d2b1d79502f61904e1c810e2
+    TudoRun02/metadata.yaml:
+      size: 1249
+      sha256: 3f66832029a8f3711f6fbdff0bbb45b8bf8af47dfea9e5cf3be3fde96fecda81
+    GT/TudoRun02_gt.txt:
+      size: 621020
+      sha256: c013199504eb1ad6e527bf25303aff4e86d7a3420c9d491c14a9c7e70566f4bc
+  TudoRun03:
+    TudoRun03/TudoRun03.db3:
+      size: 379867136
+      sha256: b2626ec4a87bfb8a0477898dac3da5afd84481cab46d9194c06d1e99a26fa308
+    TudoRun03/metadata.yaml:
+      size: 1249
+      sha256: 212cac6b4aefcf915e116b0b96c669c78afef67a3eb198aaa69d840fa0f8032b
+    GT/TudoRun03_gt.txt:
+      size: 727973
+      sha256: 658a50009b99c097aa782604b8b76973c2ca708a1568cabc04e4178f8ce58b5e
+  TudoRun04:
+    TudoRun04/TudoRun04.db3:
+      size: 877367296
+      sha256: 57d813f19352b360738b1b182303c8273444a531946e22b51aa025afcf758d68
+    TudoRun04/metadata.yaml:
+      size: 1253
+      sha256: 042d20ec070e721e0e2ae3b80a6e112670523724b68b73b6a0fd7c416e75e5cf
+    GT/TudoRun04_gt.txt:
+      size: 578919
+      sha256: b73ca539e4bd4880895cb11a5f502c9b4fe3199f101b635f6fbf3ef7847db18b
+  TudoRun05:
+    TudoRun05/TudoRun05.db3:
+      size: 926474240
+      sha256: 363985c6e6091c0e1f993e6ce665cc391d644da1389ab598d4d5dbe0a56cdbfe
+    TudoRun05/metadata.yaml:
+      size: 1253
+      sha256: fd3ebc40f14d6b6cb99d218caa990091b438dfb5a3f5b70535db2ac230196bd4
+    GT/TudoRun05_gt.txt:
+      size: 671575
+      sha256: 0613acc62322656c3f9af4839e8248f81982cf622a149a9080b880760c55ce1e
+  TudoRun06:
+    TudoRun06/TudoRun06.db3:
+      size: 1170063360
+      sha256: 0d6df63aa9f7abc9c94565a58c87897baf506a7b72d00a298b2f83c43027dbf1
+    TudoRun06/metadata.yaml:
+      size: 1255
+      sha256: db289a8f0c1fd5cd1558ef06e6b949a6b38b6a3106de5ad00ca039c17e1e76ec
+    GT/TudoRun06_gt.txt:
+      size: 722719
+      sha256: 901de1dc76d3fb128b569f1ab830c0b6537dbf795fa72a70145f33f3f202cb2f
+  TudoRun07:
+    TudoRun07/TudoRun07.db3:
+      size: 857669632
+      sha256: a0b1d449ecb21e67693131ab6684c95805c2956a10f367e62ed5bdb038ccad43
+    TudoRun07/metadata.yaml:
+      size: 1253
+      sha256: 8a97ca14646870d60ea1f2e3d251aa2db58bac9262c3c65502e9f206c81f988c
+    GT/TudoRun07_gt.txt:
+      size: 597097
+      sha256: 5b07031e977a4852d730898fa501fbb45ee4f90890cba4081e2376124864a138
+  TudoRun08:
+    TudoRun08/TudoRun08.db3:
+      size: 1160937472
+      sha256: 923d2199ad0e5bcd2b3049371947c50d8fc42087f4d23a13bb96a23a29b354ac
+    TudoRun08/metadata.yaml:
+      size: 1255
+      sha256: ccfac90a2fde76609df2921048a8f941117ab70f524e39b39133b5bc36554489
+    GT/TudoRun08_gt.txt:
+      size: 844983
+      sha256: ff76f1ce13d537ccb516a1846ae233b74be43c1ceb02447094c855ee50b10cab

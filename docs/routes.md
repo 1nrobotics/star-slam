@@ -1,5 +1,7 @@
 # 路线调研：FAST-LIO2 + BALM 怎么搭成完整系统
 
+> 2026-12-19：lightning-lm 不集成进系统，仍然作为对标方法用于对比评估。做了探查运行（[lightning_lm_notes.md](lightning_lm_notes.md)）；下文的 `star run lightning_lm` 还没有做，做法未定。
+
 写于 2026-12-14。状态：**R1 已做完**（封装 Voxel-SLAM，见 [system.md](system.md) 和 [results/voxel_slam.md](results/voxel_slam.md)）；**R2 做了 S0–S3**（`ros/star_slam`），结果是没有超过 FAST-LIO2，见 [results/star_slam.md](results/star_slam.md) 和第 5 节末尾；R3 没有开始。
 
 目标（2026-12-14 确认）：做一套完整的激光定位系统，结构类似 ORB-SLAM（跟踪、局部建图、回环、全局优化、地图复用），用 FAST-LIO2 和 BALM 搭起来，在公开数据集上验证；lightning-lm 作为对标。

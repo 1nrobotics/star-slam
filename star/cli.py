@@ -19,10 +19,13 @@ def cmd_build(args):
 
 
 def cmd_fetch(args):
-    from .datasets import rtk_slam
+    from .datasets import rtk_slam, tudorun
 
-    if args.dataset != "rtk_slam":
-        sys.exit(f"unknown dataset {args.dataset}")
+    if args.dataset == "tudorun":
+        for seq in tudorun.sequences() if args.seq == ["all"] else (args.seq or []):
+            tudorun.fetch_sequence(seq)
+            tudorun.convert_sequence(seq)
+        return
     rtk_slam.fetch_eval_repo()
     if args.clip:
         rtk_slam.fetch_clip(args.clip)
@@ -37,7 +40,8 @@ def cmd_convert(args):
     pc2 = dict(x.split(":", 1) for x in args.pc2_to_custom)
     opts = Options(include_topics=args.topics, exclude_topics=args.exclude or (),
                    t_start=args.start, t_end=args.end, relative_time=args.relative,
-                   livox=args.livox, pc2_to_custom=pc2, pc2_time_field=args.pc2_time_field,
+                   livox=args.livox, livox_merge=args.livox_merge,
+                   rename=dict(x.split(":", 1) for x in args.rename), pc2_to_custom=pc2, pc2_time_field=args.pc2_time_field,
                    pc2_time_unit=args.pc2_time_unit, pc2_drop_invalid=args.pc2_drop_invalid,
                    imu_g_to_ms2=args.imu_g_to_ms2, gravity=args.gravity)
     counts = rewrite(Path(args.src), Path(args.dst), opts, overwrite=args.overwrite)
@@ -214,7 +218,7 @@ def main(argv=None):
     b.set_defaults(func=cmd_build)
 
     f = sub.add_parser("fetch", help="download dataset files into $STAR_DATA_ROOT")
-    f.add_argument("dataset", choices=["rtk_slam"])
+    f.add_argument("dataset", choices=["rtk_slam", "tudorun"])
     f.add_argument("--seq", nargs="+", help="sequence names, or 'all'")
     f.add_argument("--clip", help="named excerpt from the manifest (e.g. smoke)")
     f.add_argument("--full", action="store_true", help="whole bag incl. camera (default: slim)")
@@ -229,6 +233,9 @@ def main(argv=None):
     c.add_argument("--end", type=float)
     c.add_argument("--relative", action="store_true", help="--start/--end relative to bag start")
     c.add_argument("--livox", choices=["v1", "v2"], help="rewrite Livox CustomMsg to driver v1/v2")
+    c.add_argument("--livox-merge", type=int, default=1, metavar="N",
+                   help="every N consecutive CustomMsg become one scan (a 30 Hz recording as 10 Hz: 3)")
+    c.add_argument("--rename", nargs="+", default=[], metavar="SRC:DST", help="rename topic SRC to DST")
     c.add_argument("--pc2-to-custom", nargs="+", default=[], metavar="SRC:DST",
                    help="convert PointCloud2 topic SRC to CustomMsg topic DST")
     c.add_argument("--pc2-time-field", default="offset_time")

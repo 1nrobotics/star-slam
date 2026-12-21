@@ -35,6 +35,8 @@ class Options:
     t_end: float | None = None
     relative_time: bool = False       # t_start/t_end relative to the first message
     livox: str | None = None          # "v1" | "v2": rewrite all CustomMsg to this driver version
+    livox_merge: int = 1              # every N consecutive CustomMsg become one scan (30 Hz -> 10 Hz: 3)
+    rename: dict[str, str] = dataclasses.field(default_factory=dict)  # topic -> new name
     pc2_to_custom: dict[str, str] = dataclasses.field(default_factory=dict)  # pc2 topic -> new topic
     pc2_time_field: str = "offset_time"
     pc2_time_unit: str = "ns"
@@ -62,6 +64,8 @@ def rewrite(src: Path, dst: Path, opts: Options = Options(), overwrite: bool = F
     ros1_ts = livox.typestore(ros2=False)
     target_livox = {"v1": livox.V1, "v2": livox.V2, None: None}[opts.livox]
     cache: dict = {}
+    merge_cache: dict = {}
+    pending: dict[int, list] = {}     # livox_merge: scans waiting for the rest of their group
 
     with AnyReader([src], default_typestore=livox.typestore(ros2=src_is2)) as reader:
         src_ts = reader.typestore
@@ -97,7 +101,13 @@ def rewrite(src: Path, dst: Path, opts: Options = Options(), overwrite: bool = F
                     conv = generate_message_converter(src_ts, dst_ts, c.msgtype, c.msgtype, cache,
                                                       src_is2=src_is2, dst_is2=dst_is2)
                     kind = "imu" if (c.topic in opts.imu_g_to_ms2 and c.msgtype == IMU) else "copy"
-                    routes[c.id].append((out_conn(c.topic, dtype), kind, conv))
+                    if opts.livox_merge > 1 and c.msgtype in (livox.V1, livox.V2):
+                        kind = "merge"   # through ROS1 bytes, where the points are a packed array
+                        conv = (generate_message_converter(src_ts, ros1_ts, c.msgtype, c.msgtype, merge_cache,
+                                                           src_is2=src_is2, dst_is2=False),
+                                generate_message_converter(ros1_ts, dst_ts, dtype, dtype, merge_cache,
+                                                           src_is2=False, dst_is2=dst_is2))
+                    routes[c.id].append((out_conn(opts.rename.get(c.topic, c.topic), dtype), kind, conv))
                 if c.topic in opts.pc2_to_custom:
                     if c.msgtype != PC2:
                         raise ValueError(f"{c.topic} is {c.msgtype}, not PointCloud2")
@@ -117,6 +127,13 @@ def rewrite(src: Path, dst: Path, opts: Options = Options(), overwrite: bool = F
                 for oc, kind, conv in routes[c.id]:
                     if kind == "copy":
                         data = conv(raw)
+                    elif kind == "merge":   # a group left unfinished at the end is dropped
+                        group = pending.setdefault(c.id, [])
+                        group.append(conv[0](raw))
+                        if len(group) < opts.livox_merge:
+                            continue
+                        data = conv[1](livox.merge_custom_ros1(group))
+                        group.clear()
                     elif kind == "imu":
                         msg = _imu_scale(reader.deserialize(raw, c.msgtype), opts.gravity)
                         data = (src_ts.serialize_cdr(msg, c.msgtype) if src_is2

@@ -9,6 +9,8 @@ description: 在 RTK-SLAM 数据集的一条序列（或 smoke 片段）上跑�
 
 序列名：`construction_seq2`、`stadtgarten_seq2`（两条验收序列），`smoke`（145 s 片段，561 MB，日常检查用）。另外两条 `construction_seq1`、`stadtgarten_seq1` 只在全面对比和地图复用实验里用（[docs/results/comparison.md](../../docs/results/comparison.md)）。
 
+TudoRun（机器人上的 Mid-360，动捕真值）不走这个流程：它没有检查点，也没有官方脚本，`star eval` 用不了。取数据用 `star fetch tudorun --seq <序列>`，运行用 `star run slam|lio --bag`，误差用 `python -m star.eval.ate`（只打印）。口径和已有的数字见 [datasets/tudorun/README.md](../../datasets/tudorun/README.md) 第 6 节和 [docs/results/tudorun.md](../../docs/results/tudorun.md)。这份指南里的两条规则（有差别时至少再跑一次、单帧最大耗时超过 100 ms 的运行不能用）照样适用。
+
 ## 1. 构建镜像
 
 ```bash

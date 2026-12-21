@@ -2,6 +2,8 @@
 
 > 2026-12-14：仓库的定位改为「定位系统 + 验证工具」，系统本身的设计见 [system.md](system.md)。本文关于 star-nav 衔接的部分已推迟；第 4 节的仓库结构以 system.md 第 6 节为准。
 
+> 2026-12-19：lightning-lm 不集成进系统，仍然作为对标方法用于对比评估。做了探查运行（[lightning_lm_notes.md](lightning_lm_notes.md)）；下文里的 `star run lightning_lm` 和单独的 ROS2 镜像是否还照这样做没有定，见那份文档第 7 节。
+
 写于 2026-12-13。状态：范围已确认（见下），细节仍是提案。除了「已完成」标出的部分，这里描述的都还没实现。
 
 **2026-12-13 确认的范围**：
@@ -183,7 +185,7 @@ datasets/ third_party/ patches/ tests/ docs/
 | 0 | 视频移出仓库；`AGENTS.md`、第一个 skill、本文 | 本 PR |
 | 1 | 提炼方法接口；新增 `ros/star_slam_bringup`，容器改用 roslaunch 启动；本地测试脚本 | 两条验收序列的结果与现在的基线一致 |
 | 2 | BALM：先写 `docs/balm_notes.md` 等确认，再集成 `star refine balm` | 精修前后的检查点误差对比表 |
-| 3 | lightning-lm：单独的 ROS2 镜像，`star run lightning_lm` | 三方对比报告 |
+| 3 | lightning-lm 对比评估（不集成进系统）：单独的 ROS2 镜像，`star run lightning_lm`（做法未定，见本文开头 2026-12-19 的说明） | 三方对比报告 |
 | 4 | 适配节点 `nav_adapter` 和面向规划的评测量 | 适配节点输出的机体轨迹与离线换算一致；新指标进报告 |
 | 5 | star-nav 一侧：`localization.xml`，默认 `truth` | star-nav 现有测试全过，行为不变 |
 | 6 | 闭环：仿真器加 IMU 和逐点时间，或直接上真机 | 同一任务用 `truth` 和 `fast_lio` 都能完成 |

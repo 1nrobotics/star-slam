@@ -10,13 +10,24 @@
 两个算法都是原样封装，不改上游代码。
 一条命令在公开数据集上运行一个方法，并用全站仪检查点和 RTK 评测精度。
 
+15 秒预告视频：[`star-slam-teaser.mp4`](https://github.com/1nrobotics/star-slam/releases/download/media/star-slam-teaser.mp4)（不进仓库，在 release `media` 的附件里）。画面由运行输出和结果报告里的数字渲染，**不是屏幕录像**：
+
+- RTK-SLAM 的四格回放来自 `lio_construction_seq2_20261215d`、`lio_construction_seq1_20261215`、`lio_stadtgarten_seq2_20261215c`、`lio_stadtgarten_seq1_idle_20261215` 的 `map.pcd`、`eval/traj_base_enu_rtk.tum` 和 `eval/checkpoints.csv`（RTK-SLAM 数据集，CC BY 4.0；画面是我们对数据的处理结果）。
+- TudoRun 只画了 [docs/results/tudorun.md](docs/results/tudorun.md) 里的数字，没有渲染它的点云、轨迹或真值（数据集是 AGPL-3.0，范围没有确认）。
+- lightning-lm 的柱子是 [docs/lightning_lm_notes.md](docs/lightning_lm_notes.md) 里的探查数字（前端，上游默认参数，各跑 1 次，不是正式结果）；FAST-LIO2 有多次运行的取最大值。
+- 配音是**合成语音，不是真人录音**：Kokoro v1.0 多语言模型（Apache-2.0）的 `zm_yunjian` 声音，用 sherpa-onnx 在本机离线生成。一共 5 句，说的是画面上已有的内容：「star slam，激光惯性定位系统。」「四条手持序列，检查点误差四到四十六厘米。」「四足机器人上，最终误差不到一厘米。」（指 `slam` 的最终轨迹，5–9 mm；`lio` 是 19–31 mm，TudoRun08 失败）「对标 lightning L M，一条崩溃，其余误差更大。」（和 FAST-LIO2 比）「公开数据，离线回放。」
+- 1920×1080，15.0 s，1.7 MB，sha256 开头 `ee781da597491362`（无配音的第一版是 `7fe98ab0f44a89bc`，画面逐帧相同）。渲染和配音的脚本是一次性的，不在仓库里。
+
 | 文档 | 内容 |
 |---|---|
 | [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、已知限制 |
 | [docs/modes.md](docs/modes.md) | 两种模式的差别、统一接口（话题、TF、服务） |
 | [docs/real_robot.md](docs/real_robot.md) | 真机实验说明（只用 bag 排演过，没有接过传感器） |
+| [docs/results/tudorun.md](docs/results/tudorun.md) | 四足机器人上的 Mid-360 公开数据（TudoRun，动捕真值）上两种模式的结果 |
+| [docs/results/lio_summary.md](docs/results/lio_summary.md) | `lio` 模式（FAST-LIO2）在全部跑过的数据上的结果汇总，和讲解视频的链接 |
 | [docs/results/comparison.md](docs/results/comparison.md) | 各模式在四条序列上的精度对比，包括带旧地图定位 |
 | [docs/voxel_slam_issues.md](docs/voxel_slam_issues.md) | Voxel-SLAM 的问题：反复初始化、中途重置、不闭环 |
+| [docs/lightning_lm_notes.md](docs/lightning_lm_notes.md) | lightning-lm 对标：核实结果和探查数字（不是正式结果）。它不集成进系统，只用来对比评估 |
 | [docs/map_reuse.md](docs/map_reuse.md) | 先建图、再在图里定位：Voxel-SLAM 能做到什么，怎么用，怎么评测 |
 | [docs/results/modes.md](docs/results/modes.md) | 两种模式经统一接口的验证结果，与基线对照 |
 | [docs/results/voxel_slam.md](docs/results/voxel_slam.md) | 精度报告：Voxel-SLAM、FAST-LIO2 和 RTK 的对比 |
@@ -37,6 +48,8 @@ RTK-SLAM 数据集上的结果（检查点上的 3D 均方根误差 [m]；括号
 - construction 两行括号里的数是不让检查点 MS0004 参与时的结果：construction_seq1 的这个点真值时间戳有问题，评测规程没有改，两种都列。
 - Voxel-SLAM 没有「只定位」的模式，`--map` 是多会话建图：读入旧地图，再完整跑一遍 SLAM 并和旧图接上。
 - 全部运行、带地图时实时轨迹的结果、RTK 自己的精度、没有做的事：[docs/results/comparison.md](docs/results/comparison.md)。
+
+机器人上的 Mid-360（公开数据集 TudoRun：Unitree Go2 四足机器人，动捕真值，8 条室内序列，10 Hz 扫描，每条 1 次运行）：和动捕轨迹比的位置 RMSE，`slam` 最终轨迹 0.005–0.009 m、实时 0.008–0.030 m，8 条都是一次初始化成功；`lio` 在 7 条上是 0.019–0.031 m，在 TudoRun08 上失败（1.04 m，重复 1 次相同；这条录像里 IMU 有 0.2 s 左右的空档）。口径和上表不同（没有官方脚本），两边的数字不能直接比。见 [docs/results/tudorun.md](docs/results/tudorun.md)。
 
 `star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。两条验收序列上是 0.043–0.047 和 0.228–0.235 m（2 次；FAST-LIO2 0.044–0.046 和 0.218–0.219 m），没有超过 FAST-LIO2，目前是实验性的。
 
@@ -61,6 +74,8 @@ star run lio --seq construction_seq2                    # lio 模式
 star run slam --seq construction_seq2 --map <slam 运行>  # 读入那次运行保存的地图，在里面找回环（多会话），见 docs/map_reuse.md
 star run slam --seq stadtgarten_seq2 --start 20         # 从 bag 的第 20 s 起播（查初始化问题用）
 star run slam --bag my.bag                              # 自己录的 bag（没有真值，不能 star eval）
+star fetch tudorun --seq TudoRun01                      # 四足机器人上的 Mid-360 + 动捕真值，见 datasets/tudorun/README.md
+python -m star.eval.ate <run_id> --gt <真值.tum> --lever X Y Z   # 和真值轨迹比位置误差（诊断，只打印）
 star live slam                                          # 接实时传感器，Ctrl-C 结束并导出，见 docs/real_robot.md
 star run voxel_slam --seq construction_seq2             # 基线：不经过统一接口，直接读上游输出
 star run fast_lio --seq construction_seq2               # 同上
@@ -69,6 +84,7 @@ star refine hba <run_id>                                # 对一次运行做离�
 star eval <run_id>                                      # 检查点误差、RTK 对比，并与官方评测脚本交叉验证
 star report <run_id> ...                                # 生成 Markdown 汇总表
 star convert in.bag out_ros2 --livox v2                 # 数据转换工具，见 star convert -h
+star convert in_ros2 out.bag --rename /robot1/livox/imu:/livox/imu --livox-merge 3   # 话题改名；30 Hz 的扫描合成 10 Hz
 ```
 
 `--seq all` 会依次跑完全部 4 条序列；`--seq smoke` 跑 CI 用的 145 s 片段。

@@ -215,7 +215,7 @@ HBA `a0cdd47`，上游默认参数，`star refine hba`。起点不同、遍数�
 - 地图复用和重定位（R2 计划里的 S5）
 - 把 HBA 接成 star_slam 结束时的一步（S4）：做了命令（`star refine hba --init traj_final.tum`），但因为第 4 节的结果没有接进默认流程
 - 用 STD 描述子找回环（许可证不明确，见 `docs/licenses.md`）；现在的做法在漂移超过 3 m 搜索半径时找不到回环
-- 另外两条序列（seq1）、lightning-lm 对标
+- 另外两条序列（seq1）。lightning-lm 对标：只有探查数字（[lightning_lm_notes.md](../lightning_lm_notes.md)），正式的对比运行没有做
 - 回环的验收阈值（内点率 ≥ 0.5、内点均方根 ≤ 0.15 m）是看了 construction_seq2 的尝试记录后定的：最初的 0.1 m 比 0.2 m 体素点云自身的最近邻距离还紧，48 次里只接受 1 次
 
 ## 8. 运行记录

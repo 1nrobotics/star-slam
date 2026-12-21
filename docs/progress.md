@@ -111,3 +111,63 @@
   - BA 在起点为什么不收敛，只到「读源码 + 日志分类」这一步；再往下要在上游加输出（补丁）
   - 要不要做选项 E（`LocalBA/win_size` 10 → 20 的敏感性实验）、C（门槛做成参数）、F（静止初始化的后备）。都没有做
   - 昨天留下的问题没有变化
+
+## 2026-12-17
+
+- 「找一下这个机器人上的 MID 360 的数据，然后再来测一下」：本机上没有 Mid-360 的原始录像，按确认用公开数据集。选了 TudoRun（RESPLE 的补充数据：Unitree Go2 + Mid-360，8 条室内序列，Qualisys 动捕真值）。核实记录 `datasets/tudorun/README.md`，结果 `docs/results/tudorun.md`
+  - 数据：Hugging Face 固定 revision，AGPL-3.0，只在运行时下载（`star fetch tudorun`），不进仓库；`docs/licenses.md` 加了两行。实际下载过一次 TudoRun01，转换结果和评测用的逐字节相同
+  - 录像是 ROS2 bag，话题带 `/robot1` 前缀，扫描 30 Hz。加了 `star convert --rename` 和 `--livox-merge N`（N 个扫描合成 1 个），转成 10 Hz 和 30 Hz 两种 ROS1 bag。上游、配置、补丁都没有改
+  - 评测：没有官方脚本。加了 `python -m star.eval.ate`（位姿加杠杆臂，真值按时间插值，SE(3) 拟合；对出场地再回来的序列另外给「出场前拟合、回来后的误差」）。对齐和统计与 evo 对过（一致到 10⁻⁶ m）。杠杆臂的符号用数据核对（拟合值和 readme 给的差 2 mm 以内）
+- 结果（10 Hz，每条 1 次；TudoRun08 和 01–03 重复了 1 次）：
+  - `slam`：8 条都是 1 次初始化成功、0 次重置。最终轨迹位置 RMSE 0.005–0.009 m，实时 0.008–0.030 m；04–08 走出场地 120–170 m 回来后，最终 0.007–0.011 m
+  - `lio`：01–07 是 0.019–0.031 m，回场地后 0.030–0.046 m。**TudoRun08 失败**：1.042 / 1.035 m（2 次），回场地后偏约 2 m。4 次 0.5–1.1 m 的跳变各在一处 180–240 ms 的 IMU 空档之后
+  - 实验（各 1 次）：在 TudoRun02 里去掉 6 段 240 ms 的 IMU，每段之后实时误差变大（`lio` 到 0.08–0.14 m，`slam` 实时到 0.14–0.21 m）然后恢复，没有复现回不来的情况
+  - 重复：01–03 两种模式两次相同到 10⁻⁶ m；TudoRun08 的 `slam` 最终轨迹两次相同
+  - `lio` 单帧最大耗时 6–16 ms
+- 30 Hz 直接跑（每条 1 次）：`lio` 和 10 Hz 差不多（0.016–0.029 m，TudoRun08 同样失败）。`slam` 的初始化变差：只有 2 条一次成功，5 条试 2–7 次，开头就在动的 TudoRun03 试了 31 次、29 s 后才有位姿；成功之后的最终轨迹 0.005–0.009 m。04–08 上 `slam` 少了 6–7% 的扫描
+- 文档：`docs/real_robot.md` 加了 TudoRun 这一类依据、`publish_freq` 不要调高、IMU 要稳定、已有录像怎么改写；`skills/sequence-eval` 加了 TudoRun 不走 `star eval` 的说明；README 加了结果和链接
+- `pytest` 63 通过。没有重新 build、没有跑 smoke 和验收序列：没有动 `docker/`、`ros/`、`configs/`、`patches/` 和 submodule
+- 没解决 / 要问的：
+  - `lio` 在 TudoRun08 上为什么跳了之后回不来（大厅、速度到 3 m/s、冲击更大，哪个起作用没有查）
+  - `slam` 在 30 Hz 下初始化失败的确切原因（推断是窗口固定 10 个扫描，30 Hz 时只有 0.33 s；没有验证）；30 Hz 下少的扫描（大概和 IMU 空档有关，上游代码没有读）
+  - TudoRun03、TudoRun05 各有一个 0.13–0.15 m 的孤立误差，落在真值空档的边上，很可能是真值；没有核实，口径没有改
+  - 04–07 的 10 Hz 运行和全部 30 Hz 运行只有 1 次
+  - AGPL-3.0 用在数据上的范围；要发布用这些数据渲染的图或视频之前先确认
+  - 这是别人的机器人的数据。我们自己要用的机器人、雷达、机载电脑还没有定（之前留下的问题没有变化）
+
+## 2026-12-18
+
+- 「总结下 fastlio 在目前所有跑过的数据上的结果，做一个仓库介绍和 lio 总结视频」：没有新的运行，全部是已有运行的汇总
+  - `docs/results/lio_summary.md`：RTK-SLAM（4 条序列 + smoke，26 次有效运行、3 次因单帧超过 100 ms 不能用的）和 TudoRun（8 条，10 Hz、30 Hz、重复）上 FAST-LIO2 的全部数字和运行名；README 的文档表加了一行
+  - 视频 `star-slam-lio-summary.mp4`（12 个画面，3 分 21 秒，字幕，无配音）：仓库介绍 + `lio` 结果。由运行输出和报告里的数字渲染，不是屏幕录像；不进仓库，在 release `media` 的附件里
+  - 视频里 RTK-SLAM 的回放画面用了 4 次 `lio` 运行的地图、轨迹和检查点（注明了数据集和 CC BY 4.0）；TudoRun 只画了数字，没有渲染它的点云、轨迹或真值（AGPL-3.0 的范围没有确认）
+- 更正：`docs/results/tudorun.md` 里「TudoRun08 最后 90 s 有 6 处 180–270 ms 的 IMU 空档」数错了。按 bag 的 IMU 时间戳重新数：183 s 起有 18 处超过 100 ms，其中 8 处 180–270 ms。4 次跳变各在其中一处之后这一点没有变；另外 4 处同样长的空档之后没有跳变（之前写的是 2 处）。两份报告都改了。`datasets/tudorun/README.md` 里的「6 处 190–270 ms」是对的，没有动
+- `pytest` 63 通过。没有重新 build、没有跑 smoke 和验收序列：没有动 `docker/`、`ros/`、`configs/`、`patches/`、submodule 和评测逻辑
+- 没解决 / 要问的：
+  - 同样长的 IMU 空档，为什么 4 处跳、4 处不跳，没有查清（看到的是：跳的 4 处，空档开始时 `lio` 的那一步是 0.24–0.28 m / 0.1 s；不跳的 4 处是 0.21、0.08、0.04、0.02 m。只是对照，没有做实验）
+  - 2026-12-17 留下的问题没有变化
+
+## 2026-12-19
+
+- 「推送，然后用 lightning-lm 运行同样的数据集对比成功率和误差，也和 voxel slam 对比重置」
+  - 推送：`feature/tudorun` 到 `6a7c853`
+  - lightning-lm（`89d6347`，没有许可证）：核实了能不改代码、只用 CPU 编译（Humble，`-DENABLE_3DGS=OFF`）；它自己只输出关键帧轨迹，所以临时写了一个把它当库调用的驱动取逐扫描位姿，smoke 上驱动的关键帧和上游离线程序的输出逐字节相同；同一输入跑 3 次输出相同
+  - 探查运行（临时镜像和临时驱动，都在仓库外，**不是正式结果**）：smoke、4 条 RTK-SLAM、TudoRun01–08 的 10 Hz 和 30 Hz，各两种配置（上游默认的高度过滤 / 放开），每个跑一次。数字、和 FAST-LIO2 / Voxel-SLAM 已有结果的并排、和 Voxel-SLAM 重置次数的对比都在 `docs/lightning_lm_notes.md`
+  - 看到的：stadtgarten_seq2 上上游对空的雷达消息崩溃（它自己的离线程序也是）；stadtgarten_seq1 上前端漂到约 4 m，这条的交叉验证是 MISMATCH（1.75–2.27 mm），阈值没有动；TudoRun 30 Hz 的 01、02 开头跑飞；TudoRun 上回环让 16 格里 15 格变差
+- 仓库里只加了文档（`docs/lightning_lm_notes.md`，`docs/system.md` 和 README 各一行）。没有加代码、镜像、配置。`pytest` 63 通过。没有 `star build`、没有跑 smoke 和验收序列：没有动 `docker/`、`ros/`、`configs/`、`patches/`、submodule 和评测逻辑
+- 「不集成 lightning-lm，更新文档」，之后补充「lightning_lm 还用来对比评估」：lightning-lm **不集成进系统，仍然作为对标方法用于对比评估**
+  - `docs/lightning_lm_notes.md`：去掉集成计划，写明这个决定；探查数字、重置对比、成功率的表（门槛是暂定的）留下；第 7 节列出正式对比运行之前要定的 6 件事
+  - `docs/system.md`、`docs/design.md`、`docs/routes.md`、README、`docs/results/star_slam.md`、`docs/results/comparison.md`：lightning-lm 一项改成「不集成进系统，只用来对比；探查做了，正式的对比运行没做」
+  - `docs/licenses.md` 加一行：不放进仓库，只在对比评估时克隆固定 commit
+  - 探查用的临时镜像和驱动没有进仓库，这些数字现在不能从仓库复现
+- 「把 lightning-lm 对比结论简化后更新到 pr 上，然后把现在做的试验总结成一个 15 秒 teaser 宣传视频」
+  - PR #7 的描述加了一节「和 lightning-lm 的对比（探查数字）」：一张 6 行的表和 4 条结论，没有新的运行
+  - 视频 `star-slam-teaser.mp4`（5 个画面，15.0 s，1920×1080，无配音）：由运行输出和报告里的数字渲染，不是屏幕录像；在 release `media` 的附件里，来源说明在 README。RTK-SLAM 用了 4 次 `lio` 运行的地图和轨迹；TudoRun 和 lightning-lm 只画了数字
+- 「视频加上配音」
+  - `star-slam-teaser.mp4` 加了 5 句合成语音（Kokoro v1.0 的 `zm_yunjian`，Apache-2.0，sherpa-onnx 本机离线生成，不是真人录音），替换了 release `media` 里无配音的那一版；画面没有重新渲染（视频流的 md5 相同）。句子和来源说明在 README
+  - 先试的 MeloTTS zh_en 用语音识别（SenseVoice）转写回来错字多，换成 Kokoro。成片转写回来和原文一致，只有开头的「star」和「回放 / 回访」（同音）两处不同。**我没有办法听，发音和语气没有人听过**
+  - 第 5 句为了放进 2 s 的画面，从「都是公开数据的离线回放」缩成「公开数据，离线回放」
+- 没解决 / 要问的：
+  - `docs/lightning_lm_notes.md` 第 7 节的 6 件事（对比用的镜像和驱动放在哪、成功率的定义、高度过滤、空扫描、取哪条轨迹、离线对 1×），定了才能做正式的对比运行
+  - stadtgarten_seq1 的漂移、30 Hz 开头跑飞、回环认错的原因都没有查
+  - 2026-12-17 留下的问题没有变化

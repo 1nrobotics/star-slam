@@ -1,11 +1,15 @@
 """Export of runs made through the interface topics (star/methods/modes.py), on synthetic bags."""
+import json
+import shutil
+
 import numpy as np
 import pytest
+import yaml
 from rosbags.rosbag1 import Writer as Writer1
 from rosbags.typesys import Stores, get_typestore
 
 from star import export
-from star.methods import modes
+from star.methods import modes, prior_map
 
 from conftest import header
 
@@ -68,16 +72,28 @@ def test_export_lio_without_clouds_writes_no_map(tmp_path):
     assert not (tmp_path / "map.pcd").exists()
 
 
+def slam_dir(run, meta=None):
+    """What `star run slam` puts into a run directory before the container starts."""
+    run.mkdir(exist_ok=True)
+    shutil.copy(modes.MODES["slam"]["config"], run / modes.MODES["slam"]["config_name"])
+    (run / "meta.json").write_text(json.dumps(meta or {}))
+
+
+def write_session(run, name, x=(1, 2, 3)):
+    """Final poses of one session at scans 10.0, 10.1, ... with the given x."""
+    sdir = run / "voxel_slam" / name
+    sdir.mkdir(parents=True)
+    st = np.zeros((len(x), 8))
+    st[:, 0], st[:, 1], st[:, 7] = 10.0 + 0.1 * np.arange(len(x)), x, 1
+    np.savetxt(sdir / "alidarState.txt", st, fmt="%.9f")
+    return st[:, 0]
+
+
 def slam_run(tmp_path, pub_stamps, pub_pos):
     """Final poses at scans 10.0, 10.1, 10.2 (x = 1, 2, 3) and the given real-time poses."""
-    sdir = tmp_path / "voxel_slam" / "session"
-    sdir.mkdir(parents=True)
-    ft = np.array([10.0, 10.1, 10.2])
-    st = np.zeros((3, 8))
-    st[:, 0], st[:, 1], st[:, 7] = ft, [1, 2, 3], 1
-    np.savetxt(sdir / "alidarState.txt", st, fmt="%.9f")
+    slam_dir(tmp_path)
     write_record(tmp_path / "record.bag", pub_stamps, pub_pos)
-    return ft
+    return write_session(tmp_path, "session")
 
 
 def test_export_slam_moves_publication_stamps_to_scan_ends(tmp_path):
@@ -102,10 +118,83 @@ def test_export_slam_live_keeps_publication_stamps(tmp_path):
 
 
 def test_export_slam_without_final_poses(tmp_path):
+    slam_dir(tmp_path)
     write_record(tmp_path / "record.bag", [1.0, 1.1], [[0, 0, 0], [1, 0, 0]])
     s = modes._export("slam", tmp_path, snap=True)
     assert s == {"poses_final": 0, "poses_realtime": 2, "realtime_stamps": "publication"}
     assert not (tmp_path / "traj_final.tum").exists()
+
+
+def test_export_slam_after_a_reset_uses_the_last_session(tmp_path):
+    # Voxel-SLAM reset after initialising: `session` keeps its clouds but gets no poses,
+    # `session1` is where it continued.
+    slam_dir(tmp_path)
+    (tmp_path / "voxel_slam" / "session").mkdir(parents=True)
+    write_session(tmp_path, "session1", x=(5, 6))
+    write_record(tmp_path / "record.bag", [10.01, 10.11], [[5.1, 0, 0], [6.1, 0, 0]])
+    s = modes._export("slam", tmp_path, snap=True)
+    assert s["session"] == "session1" and s["sessions"] == ["session", "session1"] and s["poses_final"] == 2
+
+
+def test_prior_map_prepare_copies_sessions_and_rewrites_the_config(tmp_path):
+    prior, out = tmp_path / "prior", tmp_path / "new"
+    write_session(prior, "session")
+    (prior / "voxel_slam" / "unfinished").mkdir()  # no poses: not a usable session
+    (prior / "voxel_slam" / "edge.txt").write_text("session session 0 2 0 0 0 0 0 0 1\n")
+    slam_dir(out)
+    cfg = out / modes.MODES["slam"]["config_name"]
+    info = prior_map.prepare(prior, out, cfg)
+    general = yaml.safe_load(cfg.read_text())["General"]
+    assert general["previous_map"] == "session: 0.45" and general["bagname"] == "session_2"
+    assert info["prior_sessions"] == ["session"] and info["prior_jud"] == 0.45 and info["session"] == "session_2"
+    assert (out / "voxel_slam" / "session" / "alidarState.txt").exists()
+    assert (out / "voxel_slam" / "edge.txt").exists() and not (out / "voxel_slam" / "unfinished").exists()
+    # every other line of the config is unchanged
+    old, new = modes.MODES["slam"]["config"].read_text().splitlines(), cfg.read_text().splitlines()
+    assert sum(a != b for a, b in zip(old, new)) == 2 and len(old) == len(new)
+    # a map built on a map: both earlier sessions are loaded
+    write_session(out, "session_2")
+    third = tmp_path / "third"
+    slam_dir(third)
+    info = prior_map.prepare(out, third, third / modes.MODES["slam"]["config_name"], jud=0.3)
+    general = yaml.safe_load((third / modes.MODES["slam"]["config_name"]).read_text())["General"]
+    assert general["previous_map"] == "session: 0.3, session_2: 0.3" and general["bagname"] == "session_3"
+
+
+LOOP_LOG = """Reading /out/voxel_slam/session: 3 scans.
+Find Loop in session0: 220 2
+score: 0.227027
+Find Loop in session0: 686 9
+score: 0.612000
+iter0: (9.3 9.2) u: 0.01
+drift: 12.500000 0.000000
+Find Loop in session1: 700 3
+score: 0.700000
+drift: 0.010000 40.000000
+addedge: (1 1) (30 699)
+Find Loop in session0: 800 15
+score: 0.500000
+drift: 0.300000 20.000000
+addedge: (0 1) (150 799)
+Find Loop in session0: 900 20
+score: 0.550000
+"""
+
+
+def test_prior_map_loop_events_and_summary(tmp_path):
+    ev = prior_map.loop_events(LOOP_LOG)
+    assert [(e["session"], e["scan"], e["drift"] is not None, e["addedge"]) for e in ev] == \
+        [(0, 220, False, False), (0, 686, True, False), (1, 700, True, True), (0, 800, True, True),
+         (0, 900, False, False)]
+    prior, out = tmp_path / "prior", tmp_path / "new"
+    write_session(prior, "session")
+    write_session(out, "session", x=(1, 2, 3.5))  # rewritten by the new run
+    info = {"prior_sessions": ["session"], "prior_jud": 0.45}
+    s = prior_map.summarise(out, prior, info, LOOP_LOG, stamps=100.0 + 0.1 * np.arange(1000))
+    assert (s["candidates"], s["above_threshold"], s["icp_passed"], s["edges_added_later"]) == (4, 3, 2, 1)
+    assert s["relocalised"] and s["first_edge_scan"] == 686 and abs(s["first_edge_after_s"] - 68.5) < 1e-9
+    assert abs(s["prior_poses_moved"]["session"]["max_m"] - 0.5) < 1e-9
+    assert not prior_map.summarise(out, prior, info, "", stamps=np.arange(3.0))["relocalised"]
 
 
 def test_traj_stats(tmp_path):

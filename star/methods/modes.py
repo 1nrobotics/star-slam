@@ -17,9 +17,11 @@ import signal
 import subprocess
 from pathlib import Path
 
+import yaml
+
 from .. import export
 from ..paths import REPO_ROOT
-from . import fast_lio, voxel_slam
+from . import fast_lio, prior_map, voxel_slam
 from .fast_lio import git_rev
 
 MODES = {
@@ -30,12 +32,17 @@ MODES = {
 }
 
 
-def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict) -> list[str]:
+def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
+             prior: Path | None = None, prior_jud: float | None = None) -> list[str]:
     """Copy the config, write meta.json, return the common part of the docker command."""
     m = MODES[mode]
     config = (config or m["config"]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(config, out / m["config_name"])
+    if prior is not None:
+        if mode != "slam":
+            raise SystemExit("a prior map can only be loaded in slam mode")
+        meta = {**meta, **prior_map.prepare(prior, out, out / m["config_name"], prior_jud)}
     image_id = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", image],
                               capture_output=True, text=True, check=True).stdout.strip()
     meta = {"method": mode, "launch": "star_slam/launch/star_slam.launch", "config": str(config),
@@ -54,13 +61,24 @@ def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict) 
 
 def _export(mode: str, out: Path, snap: bool) -> dict:
     if mode == "slam":
-        if not (out / "voxel_slam" / "session" / "alidarState.txt").exists():
+        bagname = yaml.safe_load((out / MODES["slam"]["config_name"]).read_text())["General"]["bagname"]
+        own = prior_map.own_sessions(out / "voxel_slam", bagname)
+        if not own:
             # No final poses (never initialised, or the final optimisation was skipped).
             t, p, q = export.read_odometry(out / "record.bag", "/star_slam/odometry")
             export.write_tum(out / "traj_imu.tum", t, p, q)
             return {"poses_final": 0, "poses_realtime": len(t), "realtime_stamps": "publication"}
-        return export.export_voxel_slam(out, odom_topic="/star_slam/odometry", snap=snap,
-                                        log_name="star_slam.log")
+        # After a reset that follows initialisation Voxel-SLAM continues in a new session with
+        # a new origin. The trajectories are those of the last session; `sessions` shows it.
+        s = export.export_voxel_slam(out, session=own[-1], odom_topic="/star_slam/odometry", snap=snap,
+                                     log_name="star_slam.log")
+        s.update(session=own[-1], sessions=sorted(d.name for d in (out / "voxel_slam").iterdir() if d.is_dir()))
+        meta = json.loads((out / "meta.json").read_text())
+        if meta.get("prior_map"):
+            log = (out / "star_slam.log").read_text(errors="ignore")
+            s["prior_map"] = prior_map.summarise(out, Path(meta["prior_map_dir"]), meta, log,
+                                                 export.read_tum(out / "traj_final.tum")[0])
+        return s
     return export.export_lio(out)
 
 
@@ -76,13 +94,18 @@ def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
 
 
 def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None, rate: float = 1.0,
-        keep_record: bool = False, meta: dict | None = None, record_cloud: bool | None = None) -> dict:
-    """Replay `bag` through the mode. The world-frame scans are recorded (for map.pcd) in lio
-    mode unless `record_cloud` says otherwise; slam mode takes its map from Voxel-SLAM's files."""
+        keep_record: bool = False, meta: dict | None = None, record_cloud: bool | None = None,
+        start: float = 0.0, prior: Path | None = None, prior_jud: float | None = None) -> dict:
+    """Replay `bag` through the mode, from `start` seconds into the bag. The world-frame scans
+    are recorded (for map.pcd) in lio mode unless `record_cloud` says otherwise; slam mode takes
+    its map from Voxel-SLAM's files. `prior` (slam): run directory whose saved map is loaded
+    (star/methods/prior_map.py)."""
     bag, out = bag.resolve(), out.resolve()
-    cmd = _prepare(mode, out, image, config, {"bag": str(bag), "rate": rate, **(meta or {})})
+    cmd = _prepare(mode, out, image, config, {"bag": str(bag), "rate": rate, "start": start, **(meta or {})},
+                   prior, prior_jud)
     cmd += ["-v", f"{bag.parent}:/data:ro", image, "python3", "/star_ros/run_mode.py", "--mode", mode,
-            "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate)]
+            "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate),
+            "--start", str(start)]
     if (mode == "lio") if record_cloud is None else record_cloud:
         cmd.append("--record-cloud")
     subprocess.run(cmd, check=True)

@@ -124,3 +124,142 @@ def test_utm_to_enu_is_ground_distance():
 def test_constant_geoid():
     lat, lon, h = geo.utm_to_geodetic([512672.0], [5403255.0], [250.0], geoid=48.22)
     assert h[0] == pytest.approx(298.22)
+
+
+def test_map_frame_errors_use_the_map_transform_unchanged():
+    """A second session expressed in the map frame, but shifted by 0.3 m: alignment M shows
+    the shift, a fit to the session's own checkpoints (alignment B) hides it."""
+    from star.eval import map_frame
+
+    calib = C.Calib(np.zeros(3), np.zeros(3))
+    R, tt = random_se3()  # map frame = R^T (ENU - t)
+    ident = lambda n: np.tile([0, 0, 0, 1.0], (n, 1))
+
+    def session(stops, shift=np.zeros(3)):
+        t, enu = walk_with_stops(stops, jitter=0.0)
+        gt_t = np.array([(a + b) / 2 for a, b in C.stationary_segments(t, enu)])
+        gt = C.GroundTruth([f"p{i}" for i in range(len(stops))], ["outdoor"] * len(stops), gt_t, stops.copy())
+        return (t, (enu + shift - tt) @ R, ident(len(t))), gt
+
+    map_traj, map_gt = session(np.array([[0, 0, 0], [25, 3, 0], [30, 30, 1], [0, 20, 0.5]], float))
+    Rm, tm, st = map_frame.fit(map_traj, map_gt, calib)
+    np.testing.assert_allclose(Rm, R, atol=1e-8)
+    assert st["n"] == 4 and st["rmse_3d"] < 1e-6
+    assert map_frame.fit(map_traj, map_gt, calib, exclude=("p3",))[2]["n"] == 3
+
+    shift = np.array([0.3, 0.0, 0.0])
+    traj, gt = session(np.array([[5, 5, 0], [20, 10, 0], [10, 25, 1], [28, 28, 0]], float), shift)
+    res = map_frame.errors(traj, gt, calib, Rm, tm)
+    assert res["checkpoints"] == 4
+    assert res["stats"]["all"]["rmse_3d"] == pytest.approx(0.3, abs=1e-6)
+    assert res["own_fit"]["all"]["rmse_3d"] < 1e-6
+    assert res["map_vs_own_fit"]["offset_at_centroid_m"] == pytest.approx(0.3, abs=1e-6)
+    assert res["map_vs_own_fit"]["rotation_deg"] < 1e-4
+    # Real-time trajectory: checkpoints before the relocalisation are left out.
+    late = map_frame.errors(traj, gt, calib, Rm, tm, after=gt.t[1] - 8.0)  # the stop at p1 begins 5 s before gt.t[1]
+    assert late["skipped_before_relocalisation"] == ["p0"] and late["checkpoints"] == 3
+    assert "p0" not in [r["id"] for r in late["points"]]
+
+
+def test_realtime_trajectory_enters_the_map_frame_after_the_loop_is_applied():
+    """The real-time poses are in the session's own frame until the correction of the first loop
+    reaches the odometry, some scans after the scan at which the loop was found."""
+    from scipy.spatial.transform import Rotation
+
+    from star.eval import map_frame
+
+    n = 200
+    t = 100.0 + 0.1 * np.arange(n)
+    rf = Rotation.from_rotvec(np.c_[np.zeros((n, 2)), np.linspace(0, 1.0, n)])
+    pf = np.c_[np.linspace(0, 20, n), np.sin(np.linspace(0, 3, n)), np.zeros(n)]
+    r0, t0 = Rotation.from_euler("z", 48, degrees=True), np.array([2.0, -1.0, 0.1])  # own frame -> map frame
+    own = slice(0, 57)  # until t = 105.6 the published pose is in the session's own frame
+    p, r = pf.copy(), rf.as_quat().copy()
+    p[own] = r0.inv().apply(pf[own] - t0)
+    r[own] = (r0.inv() * rf[own]).as_quat()
+    res = map_frame.in_map_frame_from((t, p, r), (t, pf, rf.as_quat()), t_edge=101.0)
+    assert res["time"] == pytest.approx(t[57])
+    assert res["after_first_edge_s"] == pytest.approx(4.7)
+    assert res["correction"]["rotation_deg"] == pytest.approx(48.0, abs=1e-6)
+    # Never corrected: no time.
+    never = (t, r0.inv().apply(pf - t0), (r0.inv() * rf).as_quat())
+    assert map_frame.in_map_frame_from(never, (t, pf, rf.as_quat()), t_edge=101.0) is None
+
+
+
+def test_sensitivity_to_one_checkpoint_with_an_early_time_stamp():
+    """A checkpoint stamped while the device is still walking towards it (more than max_gap
+    before it rests) gets the nearest pose under the protocol; the diagnostic shows what the
+    result is without it and with the rest that follows."""
+    from star.eval import sensitivity
+
+    stops = np.array([[0, 0, 0], [25, 3, 0], [30, 30, 1], [0, 20, 0.5], [10, 10, 0]], float)
+    t, p = walk_with_stops(stops, jitter=0.0)
+    segs = C.stationary_segments(t, p)
+    gt_t = np.array([(a + b) / 2 for a, b in segs])
+    gt_t[2] = segs[2][0] - 3.0  # 3 s before the device comes to rest at p2: 3.6 m away
+    gt = C.GroundTruth([f"p{i}" for i in range(5)], ["outdoor"] * 5, gt_t, stops.copy())
+    traj = (t, p, np.tile([0, 0, 0, 1.0], (len(t), 1)))
+    s = sensitivity.treatments(traj, gt, C.Calib(np.zeros(3), np.zeros(3)), "p2")
+    assert s["n"] == 5 and s["protocol"]["point"] > 1.0 and s["protocol"]["rmse_3d"] > 0.5
+    assert s["without"]["rmse_3d"] < 1e-6
+    assert s["next_rest"]["rmse_3d"] < 1e-6 and s["next_rest"]["starts_after_s"] == pytest.approx(3.0, abs=0.01)
+    assert sensitivity.treatments(traj, gt, C.Calib(np.zeros(3), np.zeros(3)), "nope") is None
+
+    summary = {"points": [{"id": "a", "err_map": [0.3, 0.0, 0.0]}, {"id": "b", "err_map": [0.0, 0.0, 1.2]},
+                          {"id": "c", "err_map": [0.0, 0.4, 0.0]}]}
+    m = sensitivity.map_frame_without(summary, "b")
+    assert m["all"]["n"] == 3 and m["without"]["n"] == 2
+    assert m["without"]["rmse_3d"] == pytest.approx(np.sqrt((0.09 + 0.16) / 2))
+    assert m["without"]["max_3d"] == pytest.approx(0.4) and m["all"]["max_3d"] == pytest.approx(1.2)
+
+
+def test_init_diag_reads_the_attempts_upstream_prints():
+    """`motion_init` prints one line per iteration and one `mn:` line per attempt; the verdict
+    follows voxelslam.cpp:649-674."""
+    from star.eval import init_diag
+
+    def attempt(rel, g, eig):
+        return [f"{i}: 0.1 0.2 {g}: {g} {r}" for i, r in enumerate(rel)] + [f"mn: {eig[0]} {eig[1]} {eig[2]}", "init time: 0.5"]
+
+    log = "\n".join(
+        attempt([0.99, 0.30, 0.04, 0.008], 9.80, (8.4, 43.1, 65.5))          # converged, too few planes one way
+        + ["\x1b[33m[ WARN] Reset\x1b[0m"]
+        + attempt([0.99, 0.5] + [5.205] * 8, 9.55, (0.0, 0.0, 0.0))        # every trial step rejected
+        + attempt([0.9, 0.4, 0.3, 0.2, 0.15, 0.2, 0.1, 0.12, 0.2, 0.7], 10.07, (0.0, 0.0, 0.0))
+        + attempt([0.99, 0.30, 0.04, 0.008], 10.20, (40.0, 50.0, 60.0))     # gravity norm outside 9.6-10.0
+        + attempt([0.95, 0.27, 0.03, 0.005], 9.82, (48.0, 93.0, 263.0))[:-2]  # `mn:` line lost
+        + attempt([0.95, 0.27, 0.03, 0.005], 9.82, (48.0, 93.0, 263.0))
+        + attempt([0.99, 0.01, 0.2, 0.3], 9.8, (0.0, 0.0, 0.0))             # below 0.05 before iteration 2 does not count
+        + ["0: 0.1 0.2 9.8: 9.8 0.99", "1: 0.1 0.2 9.8: 9.8 0.3", "2: 0.1 0.2 9.8: 9.8 0.001",
+           "mn: 2.349753 14.1\x1b[33m[WARN] [1797317146.380, 1762269342.963]: Reset\x1b[0m"])  # cut short
+    a = init_diag.attempts(log)
+    assert [x["verdict"] for x in a] == ["degenerate", "no convergence: stuck", "no convergence: slow",
+                                         "gravity norm", "unknown (output lost)", "ok", "no convergence: slow",
+                                         "degenerate"]
+    assert a[7]["eig"] == [pytest.approx(2.349753)] and a[7]["planes"] is None
+    assert a[0]["planes"] == pytest.approx(117.0) and a[0]["iterations"] == 4 and a[1]["iterations"] == 10
+    assert a[5]["g_norm"] == pytest.approx(9.82) and a[5]["rel_change"][-1] == pytest.approx(0.005)
+
+
+def test_init_diag_counts_planes_per_direction():
+    """A floor and one wall: planes in two directions, none in the third, so the smallest
+    eigenvalue of the normal scatter is 0 however many planes there are."""
+    from star.eval import init_diag
+
+    rng = np.random.default_rng(0)
+    g = np.stack(np.meshgrid(np.arange(0.05, 4, 0.1), np.arange(0.05, 4, 0.1)), -1).reshape(-1, 2)
+    floor = np.column_stack([g, 0.3 + rng.normal(0, 0.005, len(g))])
+    wall = np.column_stack([g[:, 0], 3.7 + rng.normal(0, 0.005, len(g)), 1 + g[:, 1]])
+    up = np.array([0.0, 0.0, 1.0])
+    s = init_diag.scene_stats(np.vstack([floor, wall]), up, 0.0025)
+    assert s["ground_like"] == 16 and s["wall_like"] == 16 and s["planes"] == 32
+    assert s["eig"][0] < 0.01 and s["eig"][1] == pytest.approx(16, abs=0.01) and s["weakest_vertical"] < 0.01
+    assert sum(s["eig"]) == pytest.approx(s["planes"])
+    # a second wall across the first fills the third direction
+    wall2 = np.column_stack([3.7 + rng.normal(0, 0.005, len(g)), g[:, 0], 1 + g[:, 1]])
+    s2 = init_diag.scene_stats(np.vstack([floor, wall, wall2]), up, 0.0025)
+    assert s2["eig"][0] >= 8
+    # preprocessing: every 3rd point, nothing inside the blind zone, one point per 0.1 m cell
+    scan = np.array([[0.1, 0, 0], [9, 9, 9], [9, 9, 9], [1.0, 0, 0], [9, 9, 9], [9, 9, 9], [1.01, 0.01, 0]])
+    assert len(init_diag.preprocess([scan])) == 1

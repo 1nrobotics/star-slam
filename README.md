@@ -15,20 +15,30 @@
 | [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、已知限制 |
 | [docs/modes.md](docs/modes.md) | 两种模式的差别、统一接口（话题、TF、服务） |
 | [docs/real_robot.md](docs/real_robot.md) | 真机实验说明（只用 bag 排演过，没有接过传感器） |
+| [docs/results/comparison.md](docs/results/comparison.md) | 各模式在四条序列上的精度对比，包括带旧地图定位 |
+| [docs/voxel_slam_issues.md](docs/voxel_slam_issues.md) | Voxel-SLAM 的问题：反复初始化、中途重置、不闭环 |
+| [docs/map_reuse.md](docs/map_reuse.md) | 先建图、再在图里定位：Voxel-SLAM 能做到什么，怎么用，怎么评测 |
 | [docs/results/modes.md](docs/results/modes.md) | 两种模式经统一接口的验证结果，与基线对照 |
 | [docs/results/voxel_slam.md](docs/results/voxel_slam.md) | 精度报告：Voxel-SLAM、FAST-LIO2 和 RTK 的对比 |
 | [docs/results/phase1.md](docs/results/phase1.md) | FAST-LIO2 的验收结果 |
 | [docs/results/star_slam.md](docs/results/star_slam.md) | 精度报告：自己的后端 `star_slam`（FAST-LIO2 + BALM2 + 回环），以及 HBA |
 | [docs/routes.md](docs/routes.md) | 路线调研：FAST-LIO2 + BALM 自己搭后端的方案，和实际做下来的结果 |
 
-RTK-SLAM 数据集上的结果（全部检查点对齐后的 3D 均方根误差）：
+RTK-SLAM 数据集上的结果（检查点上的 3D 均方根误差 [m]；括号里是运行次数，没写的是 1 次）：
 
-| 序列 | FAST-LIO2 | Voxel-SLAM 实时 | Voxel-SLAM 最终 | star_slam 最终（实验性，2 次） |
+| 序列 | `lio`（FAST-LIO2） | `slam`（Voxel-SLAM）实时 | `slam` 最终 | `slam --map` 最终，在另一条序列的地图坐标系里 |
 |---|---|---|---|---|
-| construction_seq2 | 0.046 m | 0.050 m | 0.040 m | 0.043–0.047 m |
-| stadtgarten_seq2 | 0.218 m | 0.179 m | 0.145 m | 0.228–0.235 m |
+| construction_seq1 | 0.214（0.059） | 0.228（0.050） | 0.229（0.056） | 0.301（0.080） |
+| construction_seq2 | 0.043–0.048（3 次） | 0.050 | 0.040 | 0.120–0.135（0.065–0.109）（4 次） |
+| stadtgarten_seq1 | 0.389（2 次，相同） | 0.459 | 0.455 | 0.902 |
+| stadtgarten_seq2 | 0.214 | 0.179 | 0.145 | 0.129 |
 
-`star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。它没有超过 FAST-LIO2，目前是实验性的。
+- 前三列是全部检查点做 SE(3) 对齐后的误差（对齐 B，和数据集官方脚本对过数）。最后一列不对新序列做拟合，坐标系取自地图那次运行（对齐 M，没有官方脚本可对）。
+- construction 两行括号里的数是不让检查点 MS0004 参与时的结果：construction_seq1 的这个点真值时间戳有问题，评测规程没有改，两种都列。
+- Voxel-SLAM 没有「只定位」的模式，`--map` 是多会话建图：读入旧地图，再完整跑一遍 SLAM 并和旧图接上。
+- 全部运行、带地图时实时轨迹的结果、RTK 自己的精度、没有做的事：[docs/results/comparison.md](docs/results/comparison.md)。
+
+`star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。两条验收序列上是 0.043–0.047 和 0.228–0.235 m（2 次；FAST-LIO2 0.044–0.046 和 0.218–0.219 m），没有超过 FAST-LIO2，目前是实验性的。
 
 ## 依赖
 
@@ -48,6 +58,8 @@ star build                                              # 构建 Docker 镜像
 star fetch rtk_slam --seq construction_seq2             # 精简下载（只下 LiDAR/IMU/GNSS 所在的 chunk）
 star run slam --seq construction_seq2                   # slam 模式，1 倍速回放，输出到 $STAR_DATA_ROOT/runs/<run_id>/
 star run lio --seq construction_seq2                    # lio 模式
+star run slam --seq construction_seq2 --map <slam 运行>  # 读入那次运行保存的地图，在里面找回环（多会话），见 docs/map_reuse.md
+star run slam --seq stadtgarten_seq2 --start 20         # 从 bag 的第 20 s 起播（查初始化问题用）
 star run slam --bag my.bag                              # 自己录的 bag（没有真值，不能 star eval）
 star live slam                                          # 接实时传感器，Ctrl-C 结束并导出，见 docs/real_robot.md
 star run voxel_slam --seq construction_seq2             # 基线：不经过统一接口，直接读上游输出
@@ -71,11 +83,12 @@ star convert in.bag out_ros2 --livox v2                 # 数据转换工具，�
 | `traj_final.tum` | 最终轨迹：全局优化之后的位姿（Voxel-SLAM、star_slam、HBA 精修有） |
 | `traj_fast_lio.tum`、`traj_local.tum`、`star_slam/` | star_slam：同一次运行里 FAST-LIO2 的原始轨迹、只经过局部 BA 的轨迹，以及关键帧、回环和耗时记录 |
 | `frames/full{i}.pcd`、`frames/alidarPose.csv` | FAST-LIO2：逐帧点云（IMU 系）和位姿，格式按 BALM2 的输入要求 |
-| `voxel_slam/session/` | Voxel-SLAM 自己写出的逐帧点云和 `alidarState.txt` |
+| `voxel_slam/session*/`、`voxel_slam/edge.txt` | Voxel-SLAM 自己写出的逐帧点云、`alidarState.txt` 和回环边。这个目录就是可以用 `--map` 读入的地图；带 `--map` 的运行里还有旧地图的副本 |
 | `map.pcd` | 0.1 m 体素滤波后的地图 |
 | `fast_lio/Log/fast_lio_time_log.csv`、`resources.csv` | 单帧耗时、CPU 和内存占用 |
 | `eval/summary.json`、`eval/checkpoints.csv` | 实时轨迹的检查点误差、RTK 基线，以及与官方脚本的交叉验证结果 |
 | `eval_final/` | 同上，针对最终轨迹 |
+| `eval_map_final/`、`eval_map/` | 带 `--map` 的运行：在旧地图坐标系里的检查点误差（对齐 M），最终轨迹和实时轨迹 |
 | `eval/traj_base_enu_rtk.tum` | 用对齐 A 换算到 ENU 后的底座中心轨迹 |
 | `run_info.json` | 位姿数、每条轨迹的路径长度、首尾距离和最大单步位移 |
 | `raw.bag`、`record.bag` | `star live`：原始传感器数据（`--record-raw`）和接口话题的录像 |

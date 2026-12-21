@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -77,9 +78,13 @@ def cmd_run(args):
         kw = {"config": Path(args.config)} if args.config else {}
         if args.method in modes.MODES:
             info = modes.run(args.method, bag, out, args.image, rate=args.rate, keep_record=args.keep_record,
-                             meta=meta, record_cloud=True if args.record_cloud else None, **kw)
+                             meta=meta, record_cloud=True if args.record_cloud else None,
+                             start=args.start, prior=_run_dirs([args.map])[0] if args.map else None,
+                             prior_jud=args.map_jud, **kw)
             _print_trajectories(info)
         else:
+            if args.start or args.map:
+                sys.exit("--start and --map are only for slam and lio")
             method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam, "star_slam": star_slam}[args.method]
             method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record, meta=meta, **kw)
         print(f"run directory: {out}")
@@ -90,6 +95,16 @@ def _print_trajectories(info):
         print(f"{name}: {s['poses']} poses, {s['duration_s']:.1f} s, path {s['path_length_m']:.1f} m, "
               f"end to start {s['end_to_start_m']:.3f} m (z {s['end_to_start_z_m']:+.3f} m), "
               f"largest step {s['max_step_m']:.3f} m")
+    ex = info.get("export", {})
+    if len(ex.get("sessions", [])) > 1 and "prior_map" not in ex:
+        print(f"WARNING: Voxel-SLAM reset after initialising; sessions {ex['sessions']}, "
+              f"the trajectories are those of {ex['session']} only")
+    m = ex.get("prior_map")
+    if m:
+        print(f"prior map: {m['candidates']} loop candidates, {m['above_threshold']} above the threshold, "
+              f"{m['icp_passed']} passed ICP; " +
+              (f"first loop to the map at the scan {m['first_edge_after_s']:.1f} s after the first pose" if m["relocalised"]
+               else "NOT relocalised: the trajectories are in this session's own frame"))
 
 
 def cmd_live(args):
@@ -139,6 +154,8 @@ def cmd_eval(args):
                 sf = evaluate_run(d, cross_check=not args.no_cross_check, traj=f"traj_{name}.tum",
                                   out_name=f"eval_{name}")
                 print(format_summary(sf) + "\n")
+        if json.loads((d / "meta.json").read_text()).get("prior_map"):
+            _eval_map_frame(d, tuple(args.map_exclude))
         cc = s.get("cross_check")
         if cc is not None and not (cc["se3_agrees"] and cc["n_match"]):
             failures.append(f"{d.name}: cross-check with the official script failed")
@@ -152,6 +169,31 @@ def cmd_eval(args):
                     failures.append(f"{d.name}: {name} RMSE {r:.3f} > {args.max_rmse}")
     if failures:
         sys.exit("\n".join(failures))
+
+
+def _eval_map_frame(d, exclude):
+    """Runs started with --map: errors in the frame of the map (alignment M). The real-time
+    trajectory is in that frame only once the first loop to the map has reached the odometry."""
+    from .eval import map_frame
+
+    reloc = json.loads((d / "run_info.json").read_text())["export"]["prior_map"]
+    if not reloc["relocalised"]:
+        print(f"{d.name}: no loop to the prior map, so its poses are not in the map frame; "
+              "no map-frame evaluation\n")
+        return
+    from .export import read_tum
+    rt = map_frame.in_map_frame_from(read_tum(d / "traj_imu.tum"), read_tum(d / "traj_final.tum"),
+                                     reloc["first_edge_time"])
+    if rt is None:
+        print(f"{d.name}: the real-time trajectory never came into the map frame; only the final one is evaluated\n")
+    for ex in [()] + ([exclude] if exclude else []):
+        tag = "_without_" + "_".join(ex) if ex else ""
+        res = map_frame.evaluate_run(d, "traj_final.tum", "eval_map_final" + tag, map_exclude=ex)
+        print(map_frame.format_summary(res) + "\n")
+        if rt is not None:
+            res = map_frame.evaluate_run(d, "traj_imu.tum", "eval_map" + tag, after=rt["time"], map_exclude=ex,
+                                         realtime=rt)
+            print(map_frame.format_summary(res) + "\n")
 
 
 def cmd_report(args):
@@ -209,6 +251,12 @@ def main(argv=None):
     r.add_argument("--replay", metavar="RUN", help="star_slam only: run the back end on the recorded "
                    "FAST_LIO output (record.bag) of this run instead of a dataset bag")
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
+    r.add_argument("--start", type=float, default=0.0, metavar="S",
+                   help="slam/lio: skip the first S seconds of the bag")
+    r.add_argument("--map", metavar="RUN", help="slam: load the map saved by this slam run and relocalise "
+                   "in it (Voxel-SLAM multi-session, docs/map_reuse.md)")
+    r.add_argument("--map-jud", type=float, metavar="X", help="--map: loop score threshold for the loaded "
+                   "sessions (default: Loop/jud_default of the config)")
     r.add_argument("--config", help="override the method config file")
     r.add_argument("--name", help="run id (default: <method>_<seq>_<time>)")
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")
@@ -240,6 +288,9 @@ def main(argv=None):
     e.add_argument("--no-cross-check", action="store_true")
     e.add_argument("--max-rmse", type=float, help="fail if any alignment's RMSE 3D exceeds this [m]")
     e.add_argument("--require-all", action="store_true", help="fail if a checkpoint is unmatched")
+    e.add_argument("--map-exclude", nargs="*", default=[], metavar="ID",
+                   help="runs started with --map: also leave these checkpoints of the map run out of the "
+                        "map's alignment (written to eval_map*_without_<ids>)")
     e.set_defaults(func=cmd_eval)
 
     rp = sub.add_parser("report", help="Markdown table of evaluated runs")

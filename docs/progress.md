@@ -163,6 +163,10 @@
 - 「把 lightning-lm 对比结论简化后更新到 pr 上，然后把现在做的试验总结成一个 15 秒 teaser 宣传视频」
   - PR #7 的描述加了一节「和 lightning-lm 的对比（探查数字）」：一张 6 行的表和 4 条结论，没有新的运行
   - 视频 `star-slam-teaser.mp4`（5 个画面，15.0 s，1920×1080，无配音）：由运行输出和报告里的数字渲染，不是屏幕录像；在 release `media` 的附件里，来源说明在 README。RTK-SLAM 用了 4 次 `lio` 运行的地图和轨迹；TudoRun 和 lightning-lm 只画了数字
+- 「视频加上配音」
+  - `star-slam-teaser.mp4` 加了 5 句合成语音（Kokoro v1.0 的 `zm_yunjian`，Apache-2.0，sherpa-onnx 本机离线生成，不是真人录音），替换了 release `media` 里无配音的那一版；画面没有重新渲染（视频流的 md5 相同）。句子和来源说明在 README
+  - 先试的 MeloTTS zh_en 用语音识别（SenseVoice）转写回来错字多，换成 Kokoro。成片转写回来和原文一致，只有开头的「star」和「回放 / 回访」（同音）两处不同。**我没有办法听，发音和语气没有人听过**
+  - 第 5 句为了放进 2 s 的画面，从「都是公开数据的离线回放」缩成「公开数据，离线回放」
 - 没解决 / 要问的：
   - `docs/lightning_lm_notes.md` 第 7 节的 6 件事（对比用的镜像和驱动放在哪、成功率的定义、高度过滤、空扫描、取哪条轨迹、离线对 1×），定了才能做正式的对比运行
   - stadtgarten_seq1 的漂移、30 Hz 开头跑飞、回环认错的原因都没有查

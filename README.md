@@ -15,7 +15,8 @@
 - RTK-SLAM 的四格回放来自 `lio_construction_seq2_20261215d`、`lio_construction_seq1_20261215`、`lio_stadtgarten_seq2_20261215c`、`lio_stadtgarten_seq1_idle_20261215` 的 `map.pcd`、`eval/traj_base_enu_rtk.tum` 和 `eval/checkpoints.csv`（RTK-SLAM 数据集，CC BY 4.0；画面是我们对数据的处理结果）。
 - TudoRun 只画了 [docs/results/tudorun.md](docs/results/tudorun.md) 里的数字，没有渲染它的点云、轨迹或真值（数据集是 AGPL-3.0，范围没有确认）。
 - lightning-lm 的柱子是 [docs/lightning_lm_notes.md](docs/lightning_lm_notes.md) 里的探查数字（前端，上游默认参数，各跑 1 次，不是正式结果）；FAST-LIO2 有多次运行的取最大值。
-- 1920×1080，1.4 MB，sha256 开头 `7fe98ab0f44a89bc`。渲染脚本是一次性的，不在仓库里。
+- 配音是**合成语音，不是真人录音**：Kokoro v1.0 多语言模型（Apache-2.0）的 `zm_yunjian` 声音，用 sherpa-onnx 在本机离线生成。一共 5 句，说的是画面上已有的内容：「star slam，激光惯性定位系统。」「四条手持序列，检查点误差四到四十六厘米。」「四足机器人上，最终误差不到一厘米。」（指 `slam` 的最终轨迹，5–9 mm；`lio` 是 19–31 mm，TudoRun08 失败）「对标 lightning L M，一条崩溃，其余误差更大。」（和 FAST-LIO2 比）「公开数据，离线回放。」
+- 1920×1080，15.0 s，1.7 MB，sha256 开头 `ee781da597491362`（无配音的第一版是 `7fe98ab0f44a89bc`，画面逐帧相同）。渲染和配音的脚本是一次性的，不在仓库里。
 
 | 文档 | 内容 |
 |---|---|

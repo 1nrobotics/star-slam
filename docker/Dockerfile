@@ -1,4 +1,4 @@
-# star-slam runtime image: ROS1 Noetic + FAST_LIO built from the pinned submodule.
+# star-slam runtime image: ROS1 Noetic + FAST_LIO and Voxel-SLAM built from the pinned submodules.
 # Build context is the repository root (see `star build`).
 FROM ros:noetic-ros-base-focal
 
@@ -10,10 +10,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-numpy python3-psutil \
     && rm -rf /var/lib/apt/lists/*
 
+# GTSAM 4.0.3 is the version Voxel-SLAM's README asks for; Ubuntu 20.04 has no package for it.
+# System Eigen (the one PCL uses) and no -march=native, so the image runs on any x86-64 host.
+RUN apt-get update && apt-get install -y --no-install-recommends git libboost-all-dev libtbb-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && git clone --depth 1 --branch 4.0.3 https://github.com/borglab/gtsam.git /tmp/gtsam \
+    && cmake -S /tmp/gtsam -B /tmp/gtsam/build -DCMAKE_BUILD_TYPE=Release \
+        -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF \
+        -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_BUILD_UNSTABLE=OFF \
+        -DGTSAM_BUILD_PYTHON=OFF -DGTSAM_INSTALL_MATLAB_TOOLBOX=OFF \
+    && cmake --build /tmp/gtsam/build -j"$(nproc)" --target install \
+    && ldconfig && rm -rf /tmp/gtsam
+
 WORKDIR /catkin_ws
 COPY docker/livox_ros_driver_msgs src/livox_ros_driver
 COPY third_party/livox_ros_driver/livox_ros_driver/msg src/livox_ros_driver/msg
 COPY third_party/FAST_LIO src/FAST_LIO
+# The Voxel-SLAM repository holds two packages; only the Livox/CustomMsg one is built.
+COPY third_party/Voxel-SLAM/VoxelSLAM src/voxel_slam
 COPY patches /patches
 # Apply patches/<package>/*.patch to the matching submodule copy, if any.
 RUN set -e; for d in /patches/*/; do [ -d "$d" ] || continue; pkg=$(basename "$d"); \

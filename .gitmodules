@@ -4,3 +4,6 @@
 [submodule "third_party/livox_ros_driver"]
 	path = third_party/livox_ros_driver
 	url = https://github.com/Livox-SDK/livox_ros_driver.git
+[submodule "third_party/Voxel-SLAM"]
+	path = third_party/Voxel-SLAM
+	url = https://github.com/hku-mars/Voxel-SLAM.git

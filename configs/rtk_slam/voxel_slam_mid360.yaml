@@ -1,0 +1,65 @@
+# Voxel-SLAM (master@70fc8a28) parameters for RTK-SLAM (Livox Mid-360 + built-in IMU).
+# Loaded into the global ROS namespace, like upstream's launch/vxlm_mid360.launch.
+# Source tags:
+#   [ds]   RTK-SLAM dataset (rtk-slam-eval@f2921a58 calib/calib.yaml, bag inspection)
+#   [yaml] third_party/Voxel-SLAM/VoxelSLAM/config/mid360.yaml, value unchanged
+#   [star] chosen by star-slam, reason given
+# Everything under Odometry / LocalBA / Loop / GBA is upstream's Mid-360 value. Nothing is tuned.
+
+General:
+  lid_topic: "/livox/lidar"           # [ds] livox_ros_driver/CustomMsg, 10 Hz
+  imu_topic: "/livox/imu"             # [ds] sensor_msgs/Imu, 200 Hz
+  save_path: "/out/voxel_slam/"       # [star] run directory inside the container
+  previous_map: ""                    # [yaml] single session, no earlier map loaded
+  bagname: "session"                  # [star] sub-directory name for this session's output
+  lidar_type: 0                       # [yaml] 0 = Livox CustomMsg
+  blind: 0.5                          # [yaml]
+  point_filter_num: 3                 # [yaml]
+  # LiDAR pose in the IMU frame. [ds] calib.yaml lidar0.T_lidar_imu; the same value as in
+  # fast_lio_mid360.yaml. Upstream has the unrounded manual value (<0.3 mm apart).
+  extrinsic_tran: [-0.011, -0.023, 0.044]
+  extrinsic_rota: [1, 0, 0,
+                   0, 1, 0,
+                   0, 0, 1]
+  is_save_map: 1                      # [star] upstream 0. Needed to get any file output: with 1 the
+                                      #        node writes per-scan clouds and, after `finish`,
+                                      #        the optimised poses (alidarState.txt)
+
+Odometry:
+  max_init: 30                        # [yaml]
+  cov_gyr: 0.1                        # [yaml]
+  cov_acc: 1                          # [yaml]
+  rdw_gyr: 0.0001                     # [yaml]
+  rdw_acc: 0.0001                     # [yaml]
+  down_size: 0.1                      # [yaml]
+  dept_err: 0.02                      # [yaml]
+  beam_err: 0.05                      # [yaml]
+  voxel_size: 1                       # [yaml]
+  min_eigen_value: 0.0025             # [yaml]
+  degrade_bound: 10                   # [yaml]
+  point_notime: 0                     # [yaml]
+
+LocalBA:
+  win_size: 10                        # [yaml]
+  max_layer: 2                        # [yaml]
+  cov_gyr: 0.01                       # [yaml]
+  cov_acc: 2                          # [yaml]
+  rdw_gyr: 0.0001                     # [yaml]
+  rdw_acc: 0.0001                     # [yaml]
+  min_ba_point: 1                     # [yaml]
+  plane_eigen_value_thre: [4.0, 4.0, 4.0, 4.0]   # [yaml]
+  imu_coef: 0.0002                    # [yaml]
+  thread_num: 5                       # [yaml]
+
+Loop:
+  jud_default: 0.45                   # [yaml]
+  icp_eigval: 9                       # [yaml]
+  ratio_drift: 0.01                   # [yaml]
+
+GBA:
+  voxel_size: 2                       # [yaml]
+  min_eigen_value: 0.01               # [yaml]
+  eigen_value_array: [4.0, 4.0, 4.0, 4.0]        # [yaml]
+  total_max_iter: 6                   # [yaml]
+
+finish: false                         # [yaml] launch file; the runner sets it to true after the bag

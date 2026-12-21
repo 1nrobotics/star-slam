@@ -29,12 +29,15 @@ star fetch rtk_slam --seq construction_seq2      # 完整序列（精简下载�
 ## 3. 运行
 
 ```bash
-star run fast_lio --seq smoke
+star run voxel_slam --seq smoke     # 主系统
+star run fast_lio --seq smoke       # 对比方法
 ```
 
 按 1 倍速回放，耗时等于数据时长（smoke 约 2.5 分钟，验收序列 10–15 分钟）。命令最后打印 `run directory: .../<run_id>`。
 
 完成标志：运行目录里有 `traj_imu.tum`、`frames/alidarPose.csv` 和 `meta.json`。位姿帧数应接近 LiDAR 帧数（smoke：1423 / 1428）。帧数明显偏少时先看 `fast_lio.log`，不要直接重跑。
+
+Voxel-SLAM 的完成标志：`traj_imu.tum`（实时）、`traj_final.tum`（最终）和 `meta.json`；`run_info.json` 里 `state_file_written` 为 true。初始化失败会重置重来，这段时间没有位姿（smoke：重置 4 次，1375 / 1428 帧；stadtgarten_seq2：重置 17 次，8454 / 9216 帧），日志在 `voxel_slam.log`。
 
 已知的例外：`stadtgarten_seq2` 原始数据的 IMU 比 LiDAR 早结束 58 s，所以只有 8631 / 9216 帧位姿，这不是故障。
 
@@ -44,7 +47,7 @@ star run fast_lio --seq smoke
 star eval <run_id>
 ```
 
-结果在 `<run_id>/eval/summary.json`。这次结果可信，需要同时满足：
+结果在 `<run_id>/eval/summary.json`（实时轨迹）；有 `traj_final.tum` 时还有 `<run_id>/eval_final/summary.json`（最终轨迹），两份都要检查。这次结果可信，需要同时满足：
 
 ```bash
 python3 - <<'PY' ~/star_data/runs/<run_id>/eval/summary.json

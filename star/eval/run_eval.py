@@ -21,17 +21,22 @@ def _load(seq, geoid):
     return gt, frame, rtk
 
 
-def evaluate_run(run_dir: Path, cross_check: bool = True) -> dict:
+def evaluate_run(run_dir: Path, cross_check: bool = True, traj: str = "traj_imu.tum",
+                 out_name: str = "eval") -> dict:
+    """Evaluate one trajectory of a run. `traj_imu.tum` is the real-time trajectory; methods
+    with a back end also write `traj_final.tum` (poses after all optimisation)."""
     meta = json.loads((run_dir / "meta.json").read_text())
     seq = meta["sequence"]
     calib = checkpoints.Calib.load(rtk_slam.calib_yaml())
-    traj = read_tum(run_dir / "traj_imu.tum")
-    out = run_dir / "eval"
+    traj_name = traj
+    traj = read_tum(run_dir / traj_name)
+    out = run_dir / out_name
     out.mkdir(exist_ok=True)
 
     gt, frame, rtk = _load(seq, "gcg2016")
     main = checkpoints.evaluate(traj, gt, rtk, calib, mode="stationary")
-    summary = {"sequence": seq, "input": meta.get("input", seq), "enu_origin": frame.origin,
+    summary = {"sequence": seq, "input": meta.get("input", seq), "method": meta.get("method"),
+               "trajectory": traj_name, "enu_origin": frame.origin,
                "geoid": "GCG2016", "main": main}
 
     # Base-center trajectory after alignment A, in the ENU frame (for plots / official script).
@@ -39,6 +44,8 @@ def evaluate_run(run_dir: Path, cross_check: bool = True) -> dict:
     R, tt = np.array(main["alignments"]["rtk"]["R"]), np.array(main["alignments"]["rtk"]["t"])
     base_enu = align.apply(R, tt, align.lever(p, q, calib.base_center))
     write_tum(out / "traj_base_enu_rtk.tum", t, base_enu, np.tile([0, 0, 0, 1.0], (len(t), 1)))
+
+    summary["rtk_baseline"] = rtk_baseline(main, traj, gt, rtk, calib)
 
     if cross_check:
         gt_c, frame_c, rtk_c = _load(seq, OFFICIAL_GEOID)
@@ -66,6 +73,43 @@ def evaluate_run(run_dir: Path, cross_check: bool = True) -> dict:
     return summary
 
 
+def rtk_baseline(main: dict, traj, gt, rtk: dict, calib, min_epochs: int = 5,
+                 trim: float = 0.5) -> dict:
+    """Error of RTK itself at the checkpoints, for comparison with the SLAM errors.
+
+    For every checkpoint whose stationary period has at least `min_epochs` usable RTK epochs
+    (same status/std filter as alignment A), the mean antenna position is moved to the base
+    centre and compared with the total-station ground truth. RTK gives no orientation, so the
+    lever arm (antenna -> base centre, about 0.27 m) is rotated with the SLAM attitude after
+    alignment A; that is the only way the SLAM trajectory enters this number.
+    """
+    t, _, q = traj
+    prm = checkpoints.RtkFitParams()
+    good = (rtk["status"] == prm.status) & (rtk["std"] <= prm.max_std)
+    R_align = np.array(main["alignments"]["rtk"]["R"])
+    arm = align.lever(np.zeros((len(t), 3)), q, calib.base_center - calib.antenna) @ R_align.T
+    gt_enu = dict(zip(gt.ids, gt.enu))
+    rows = []
+    for r in main["points"]:
+        a, b = r["seg_start"] + trim, r["seg_end"] - trim
+        m = good & (rtk["t"] >= a) & (rtk["t"] <= b)
+        k = (t >= a) & (t <= b)
+        if r["assoc"] != "stationary" or m.sum() < min_epochs or not k.any():
+            continue
+        e = rtk["enu"][m].mean(axis=0) + arm[k].mean(axis=0) - gt_enu[r["id"]]
+        rows.append({"id": r["id"], "env": r["env"], "epochs": int(m.sum()), "err_rtk_only": e.tolist(),
+                     "err_slam_A": r["err_rtk"], "err_slam_B": r.get("err_checkpoints")})
+    span = (rtk["t"] >= t[0]) & (rtk["t"] <= t[-1])
+    out = {"n": len(rows), "points": rows, "epochs_in_span": int(span.sum()),
+           "epochs_usable": int((span & good).sum()),
+           "usable_fraction": float((span & good).sum() / max(span.sum(), 1))}
+    if rows:
+        for key in ("err_rtk_only", "err_slam_A", "err_slam_B"):
+            if rows[0][key] is not None:
+                out[key.replace("err_", "stats_")] = checkpoints.error_stats(np.array([x[key] for x in rows]))
+    return out
+
+
 def _write_points(path: Path, res: dict) -> None:
     cols = ["id", "env", "t_gt", "assoc", "gt_in_segment", "seg_start", "seg_end"]
     names = list(res["alignments"])
@@ -82,7 +126,7 @@ def _write_points(path: Path, res: dict) -> None:
 
 def format_summary(s: dict) -> str:
     m = s["main"]
-    lines = [f"## {s['input']} ({s['sequence']}): {m['checkpoints_matched']}/{m['checkpoints_in_span']} "
+    lines = [f"## {s['input']} ({s['sequence']}) {s.get('method') or ''} {s.get('trajectory', '')}: {m['checkpoints_matched']}/{m['checkpoints_in_span']} "
              f"checkpoints, association={m['association']}"]
     lines.append("| alignment | group | n | RMSE 3D [m] | RMSE horiz | RMSE vert | max 3D |")
     lines.append("|---|---|---|---|---|---|---|")
@@ -97,6 +141,11 @@ def format_summary(s: dict) -> str:
     fit = m["alignments"]["rtk"]["fit"]
     lines.append(f"\nRTK fit: {fit['epochs_used']} fixed epochs over {fit['span_s']:.0f} s, "
                  f"residual RMSE {fit['residual_rmse']:.3f} m, rejected {fit['epochs_rejected']}")
+    rb = s.get("rtk_baseline", {})
+    if rb.get("n"):
+        lines.append(f"RTK itself at the {rb['n']} checkpoints with a fixed solution: RMSE 3D "
+                     f"{rb['stats_rtk_only']['rmse_3d']:.3f} m (SLAM at the same points: "
+                     f"A {rb['stats_slam_A']['rmse_3d']:.3f} m)")
     n_in = sum(p["gt_in_segment"] for p in m["points"])
     lines.append(f"stationary detection: {n_in}/{len(m['points'])} GT visit times inside a detected "
                  f"stationary period; unmatched: {m['unmatched'] or 'none'}")

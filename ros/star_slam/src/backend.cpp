@@ -240,9 +240,13 @@ void Backend::try_loop(int f, Timing &) {
     guess = kfs_[best].world.inverse() * kf.world;
   }
   const double t0 = now_ms();
-  LoopLog log{best, f, 0, verify_loop(src, tgt, guess, prm_.loop)};
-  log.wall_ms = now_ms() - t0;
+  LoopLog log{best, f, 0, verify_loop(src, tgt, guess, prm_.loop), Observability(), 0};
   if (log.r.accepted) {
+    log.obs = observability(src, tgt, log.r.target_T_source, prm_.loop.downsample, prm_.loop.inlier_distance);
+    match_covariance(log.obs, prm_.loop_degeneracy, 1, 1, &log.constrained);
+  }
+  log.wall_ms = now_ms() - t0;
+  if (log.used()) {
     std::lock_guard<std::mutex> lk(mu_);
     graph_.add_loop(best, f, log.r.target_T_source);
     graph_.update(5);
@@ -310,13 +314,13 @@ void Backend::finish(const std::string &out_dir) {
     write_pose(fk, kf.world); fk << '\n';
   }
   std::ofstream fo(out_dir + "/loops.txt");
-  fo << "# from to accepted converged inlier_ratio inlier_rmse correction_trans correction_rot_deg wall_ms | from_T_to\n"
+  fo << "# from to accepted converged inlier_ratio inlier_rmse correction_trans correction_rot_deg wall_ms | from_T_to | constrained eig_trans(3) eig_rot(3)\n"
      << std::setprecision(9);
   for (const LoopLog &l : loop_log_) {
-    fo << l.from << ' ' << l.to << ' ' << l.r.accepted << ' ' << l.r.converged << ' ' << l.r.inlier_ratio << ' '
+    fo << l.from << ' ' << l.to << ' ' << l.used() << ' ' << l.r.converged << ' ' << l.r.inlier_ratio << ' '
        << l.r.inlier_rmse << ' ' << l.r.correction_trans << ' ' << l.r.correction_rot_deg << ' ' << l.wall_ms << ' ';
     write_pose(fo, l.r.target_T_source);
-    fo << '\n';
+    fo << ' ' << l.constrained << ' ' << l.obs.eig_trans.transpose() << ' ' << l.obs.eig_rot.transpose() << '\n';
   }
   std::ofstream ft(out_dir + "/timing.csv");
   ft << "keyframe,stamp,window,fixed,queue_ms,ba_ms,loop_ms,total_ms,ba_optimized,planes,min_planes_per_frame,"

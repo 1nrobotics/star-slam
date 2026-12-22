@@ -21,6 +21,7 @@
 #include "star_slam/local_ba.h"
 #include "star_slam/map_io.h"
 #include "star_slam/loop_closer.h"
+#include "star_slam/match_check.h"
 #include "star_slam/pose_graph.h"
 #include "star_slam/types.h"
 
@@ -39,6 +40,9 @@ struct BackendParams {
   bool enable_loop = true;
   LocalBaParams ba;
   LoopParams loop;
+  // A loop must hold all 6 directions (match_check.h): along a corridor that looks the same
+  // everywhere the registration agrees with whatever the odometry says.
+  DegeneracyParams loop_degeneracy;
   PoseGraphParams graph;
 };
 
@@ -97,7 +101,10 @@ class Backend {
   struct LoopLog {
     int from, to;
     double wall_ms;
-    LoopResult r;
+    LoopResult r;       // accepted: by the registration
+    Observability obs;  // only when the registration accepts it
+    int constrained;    // directions (of 6) it holds; the loop is used with 6
+    bool used() const { return r.accepted && constrained == 6; }
   };
   struct Timing {
     int kf;

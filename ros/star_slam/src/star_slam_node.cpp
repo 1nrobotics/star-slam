@@ -102,6 +102,8 @@ BackendParams read_params(ros::NodeHandle &pnh) {
   pnh.param("loop/max_inlier_rmse", prm.loop.max_inlier_rmse, prm.loop.max_inlier_rmse);
   pnh.param("loop/max_correction_trans", prm.loop.max_correction_trans, prm.loop.max_correction_trans);
   pnh.param("loop/max_correction_rot_deg", prm.loop.max_correction_rot_deg, prm.loop.max_correction_rot_deg);
+  pnh.param("loop/none_trans", prm.loop_degeneracy.none_trans, prm.loop_degeneracy.none_trans);
+  pnh.param("loop/none_rot", prm.loop_degeneracy.none_rot, prm.loop_degeneracy.none_rot);
   pnh.param("graph/odom_sigma_rot", prm.graph.odom_sigma_rot, prm.graph.odom_sigma_rot);
   pnh.param("graph/odom_sigma_trans", prm.graph.odom_sigma_trans, prm.graph.odom_sigma_trans);
   pnh.param("graph/loop_sigma_rot", prm.graph.loop_sigma_rot, prm.graph.loop_sigma_rot);

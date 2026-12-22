@@ -48,6 +48,11 @@ star_slam:
                                #        about 0.1 m RMS even when perfectly aligned
         max_correction_trans: 2.0      # [star] m
         max_correction_rot_deg: 10.0   # [star]
+        # A loop is used only when it holds all 6 directions; the limits are those of `localization`.
+        # 156 right loops: weakest translation 0.033 or more; two wrong ones in a corridor: 0.001
+        # (docs/results/m3dgr.md, section 5).
+        none_trans: 0.005      # [star]
+        none_rot: 0.002        # [star]
     graph:
         odom_sigma_rot: 0.0005     # [star] rad per keyframe step
         odom_sigma_trans: 0.01     # [star] m per keyframe step

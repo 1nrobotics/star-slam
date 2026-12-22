@@ -317,6 +317,26 @@ static void test_backend() {
         "pose by %.4f m", backend.keyframes(), worst);
 }
 
+static Cloud::Ptr corridor_scan(const Pose &T, int n, double noise, bool end);
+
+static void test_loop_degeneracy() {
+  // Along the middle of a corridor, and 40 s later the same way again. With
+  // a wall in sight the loops are used; without an end nothing holds them along the corridor.
+  for (const bool end : {true, false}) {
+    BackendParams prm;
+    prm.scans_per_keyframe = 2;
+    prm.enable_local_ba = false;
+    Backend backend(prm);
+    for (int i = 0; i < 40; i++) {
+      const Pose T = pose(6 + 0.15 * (i % 20), 1.5, 1.2, 0);
+      backend.add_scan(100 + 0.1 * i + (i < 20 ? 0 : 40), T, corridor_scan(T, 8000, 0.01, end));
+    }
+    backend.finish("");
+    const int loops = backend.stats().loops;
+    CHECK(end ? loops > 0 : loops == 0, "corridor %s: %d loops used", end ? "with an end wall" : "without an end", loops);
+  }
+}
+
 static void test_gravity() {
   // A body turning about a tilted axis while it stands still: the specific force is -g in the
   // body frame. The odom frame is the body frame at the first pose, tilted by 20 deg.
@@ -586,6 +606,7 @@ int main() {
   test_backend();
   test_gravity();
   test_match_check();
+  test_loop_degeneracy();
   test_smoother();
   test_bbs();
   test_localizer();

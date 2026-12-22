@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "star_slam/local_ba.h"
+#include "star_slam/map_io.h"
 #include "star_slam/loop_closer.h"
 #include "star_slam/pose_graph.h"
 #include "star_slam/types.h"
@@ -68,6 +69,11 @@ class Backend {
   // The keyframe clouds placed with their pose-graph poses, one point per `voxel` (the centroid
   // of the points in it), as a binary PCD. Call after finish(). Returns the number of points.
   size_t write_map(const std::string &path, double voxel) const;
+
+  // The keyframes in the pose graph with their pose-graph poses and clouds, the odometry edges
+  // between them and the accepted loops: the content of a map directory (map_io.h) without the
+  // gravity. Can be called while running (keyframes not yet in the graph are left out).
+  PriorMap snapshot() const;
 
   int keyframes() const;
   int loops_accepted() const;
@@ -126,7 +132,7 @@ class Backend {
   int processed_ = 0;                 // keyframes that went through process()
   int graph_n_ = 0;                   // keyframes in the pose graph
   int loops_accepted_ = 0;
-  std::vector<LoopLog> loop_log_;
+  std::vector<LoopLog> loop_log_;    // appended under mu_ (read by snapshot())
   std::vector<Timing> timing_;
   std::thread thread_;
 };

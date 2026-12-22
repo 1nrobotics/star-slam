@@ -194,3 +194,4 @@
   - 看到的：GLIM 能存整图、离线合并会话，没有在已有地图上定位的功能；lightning-lm 有定位模式（关键帧配 NDT、地图固定、5 帧滑窗位姿图），但在线初值写死为单位阵、不做搜索，初始化以后匹配一律判成功，没有自动重定位
   - 方案写在 [map_localization.md](map_localization.md)：存关键帧地图目录；定位时 FAST-LIO2 不动，后端拿关键帧配固定地图（推荐的 L1）；初值 + 附近搜索；跟丢的状态机；用对齐 M 评测
   - 确认：L1；有初值 + 附近搜索；定位模式用 `map → odom → imu`，`/star_slam/odometry` 在地图系、定位上才发；lightning-lm 不跑；认错门槛 0.5 m（map_localization.md 第 6 节）
+  - M1（存地图）：`star` 模式 `finish` 时写地图目录 `out_dir/map/`（关键帧位姿和点云、位姿图的边、`map.pcd`、`map.json` 里的重力方向），新服务 `/star_slam/save_map`。估计逻辑没动：smoke 和 construction_seq2 的回放和 12-21 逐字节相同；smoke 完整运行 0.051 m、交叉验证 OK（各 1 次）。重力的整段平均和按 FAST-LIO2 做法的初值差 0.36°。`save_map` 服务运行中调用没试过；回放的运行没有 IMU，地图里没有重力

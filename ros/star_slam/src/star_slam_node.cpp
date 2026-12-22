@@ -9,7 +9,12 @@
 //      ~status            std_msgs/String (JSON)   1 Hz (wall clock)
 //      TF ~world_frame -> ~body_frame (~publish_tf)
 //      ~finish (std_srvs/Trigger)  process what is pending, optimise the pose graph once more
-//                                  and, with ~out_dir set, write the result files and map.pcd
+//                                  and, with ~out_dir set, write the result files, map.pcd and
+//                                  the map directory out_dir/map
+//      ~save_map (std_srvs/Trigger) write the map directory now (keyframes in the pose graph so
+//                                  far) to ~map_save_dir, default out_dir/map
+// in   IMU (~imu_topic, default: FAST-LIO2's common/imu_topic) only for the gravity direction
+//      stored with the map (map_io.h)
 //
 // The outputs have the names and meaning of the other two modes (docs/modes.md, section 3).
 // Stamps are FAST-LIO2's: scan end. Twist is not filled; the covariance is FAST-LIO2's,
@@ -40,7 +45,10 @@
 #include <std_srvs/Trigger.h>
 #include <tf2_ros/transform_broadcaster.h>
 
+#include <sensor_msgs/Imu.h>
+
 #include "star_slam/backend.h"
+#include "star_slam/map_io.h"
 
 using namespace star_slam;
 
@@ -100,6 +108,9 @@ class Node {
     pnh.param<std::string>("out_dir", out_dir_, "");
     pnh.param("record_realtime", record_realtime_, false);
     pnh.param("map_voxel", map_voxel_, 0.1);
+    pnh.param<std::string>("map_save_dir", map_dir_, out_dir_.empty() ? "" : out_dir_ + "/map");
+    const std::string imu_topic = pnh.param<std::string>("imu_topic", nh.param<std::string>("common/imu_topic", "/livox/imu"));
+    sub_imu_ = nh.subscribe(imu_topic, 4000, &Node::onImu, this);
     if (record_realtime_ && !out_dir_.empty()) {
       rt_.open(out_dir_ + "/realtime_poses.txt");
       rt_ << "# t x y z qx qy qz qw\n" << std::setprecision(15);
@@ -108,6 +119,7 @@ class Node {
     pub_cloud_ = pnh.advertise<sensor_msgs::PointCloud2>("cloud_registered", 10);
     pub_status_ = pnh.advertise<std_msgs::String>("status", 1);
     srv_ = pnh.advertiseService("finish", &Node::onFinish, this);
+    srv_save_ = pnh.advertiseService("save_map", &Node::onSaveMap, this);
     timer_ = nh.createWallTimer(ros::WallDuration(1.0), &Node::onTimer, this);
     sync_.registerCallback(boost::bind(&Node::onScan, this, _1, _2));
     ROS_INFO_STREAM("star_slam: " << sub_odom_.getTopic() << " + " << sub_cloud_.getTopic() << " -> "
@@ -132,6 +144,7 @@ class Node {
                       << "; starting the back end from scratch (its world frame changes)");
       backend_.reset();  // joins the worker before the new one starts
       backend_.reset(new Backend(prm_));
+      gravity_ = GravityEstimator();
       ++resets_;
     }
     last_stamp_ = stamp;
@@ -143,6 +156,7 @@ class Node {
     const Pose T = make_pose(Eigen::Quaterniond(o.orientation.w, o.orientation.x, o.orientation.y, o.orientation.z),
                              Eigen::Vector3d(o.position.x, o.position.y, o.position.z));
     const Pose W = backend_->add_scan(stamp, T, cloud);
+    gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
     const Pose C = W * T.inverse();
     if (have_correction_)
       jump_ = std::max(jump_, ((C * T).translation() - (correction_ * T).translation()).norm());
@@ -191,6 +205,30 @@ class Node {
     recent_.push_back({last_wall_, W.translation().x(), W.translation().y(), W.translation().z()});
   }
 
+  void onImu(const sensor_msgs::ImuConstPtr &m) {
+    gravity_.add_imu(m->header.stamp.toSec(),
+                     Eigen::Vector3d(m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z));
+  }
+
+  // Writes the map directory; returns a message, `ok` false on failure.
+  std::string save_map(const std::string &dir, bool *ok) {
+    PriorMap map = backend_->snapshot();
+    map.gravity = gravity_.result();
+    std::string err;
+    *ok = star_slam::save_map(dir, map, &err);
+    if (!*ok) return "map not saved: " + err;
+    const size_t n = backend_->write_map(dir + "/map.pcd", map_voxel_);
+    const double angle = std::acos(std::max(-1.0, std::min(1.0, map.gravity.down.dot(map.gravity.down_init)))) * 180 / M_PI;
+    std::ostringstream m;
+    m << "map with " << map.keyframes.size() << " keyframes, " << map.edges.size() << " edges, " << n
+      << " points in " << dir << "; ";
+    if (map.gravity.samples > 0)
+      m << "gravity from " << map.gravity.samples << " IMU samples, " << angle << " deg from FAST-LIO2's initial one";
+    else
+      m << "no IMU message seen: gravity unknown";
+    return m.str();
+  }
+
   std::string finish() {
     backend_->finish(out_dir_);
     std::ostringstream m;
@@ -198,6 +236,10 @@ class Node {
     if (!out_dir_.empty()) {
       const size_t n = backend_->write_map(out_dir_ + "/map.pcd", map_voxel_);
       m << "; files and map.pcd (" << n << " points) in " << out_dir_;
+      if (!map_dir_.empty()) {
+        bool ok;
+        m << "; " << save_map(map_dir_, &ok);
+      }
     } else {
       m << "; no out_dir, nothing written";
     }
@@ -210,6 +252,19 @@ class Node {
   bool onFinish(std_srvs::Trigger::Request &, std_srvs::Trigger::Response &r) {
     r.message = finish();
     r.success = true;
+    return true;
+  }
+
+  bool onSaveMap(std_srvs::Trigger::Request &, std_srvs::Trigger::Response &r) {
+    if (map_dir_.empty()) {
+      r.success = false;
+      r.message = "neither ~map_save_dir nor ~out_dir is set";
+    } else {
+      bool ok;
+      r.message = save_map(map_dir_, &ok);
+      r.success = ok;
+    }
+    ROS_INFO_STREAM("star_slam save_map: " << r.message);
     return true;
   }
 
@@ -242,10 +297,12 @@ class Node {
   message_filters::Subscriber<sensor_msgs::PointCloud2> sub_cloud_;
   message_filters::TimeSynchronizer<nav_msgs::Odometry, sensor_msgs::PointCloud2> sync_;
   ros::Publisher pub_odom_, pub_cloud_, pub_status_;
-  ros::ServiceServer srv_;
+  ros::Subscriber sub_imu_;
+  ros::ServiceServer srv_, srv_save_;
+  GravityEstimator gravity_;
   ros::WallTimer timer_;
   tf2_ros::TransformBroadcaster br_;
-  std::string world_, body_, out_dir_;
+  std::string world_, body_, out_dir_, map_dir_;
   bool publish_tf_ = true, record_realtime_ = false, finished_ = false, have_correction_ = false;
   double map_voxel_ = 0.1, last_stamp_ = -1e300, last_wall_ = -1, jump_ = 0;
   Pose correction_ = Pose::Identity();

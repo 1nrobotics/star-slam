@@ -249,6 +249,7 @@ void Backend::try_loop(int f, Timing &) {
     for (int i = 0; i < graph_n_; i++) kfs_[i].world = normalized(graph_.pose(i));
     loops_accepted_++;
   }
+  std::lock_guard<std::mutex> lk(mu_);
   loop_log_.push_back(log);
 }
 
@@ -365,6 +366,42 @@ size_t Backend::write_map(const std::string &path, double voxel) const {
   }
   if (!map.empty()) pcl::io::savePCDFileBinary(path, map);
   return map.size();
+}
+
+PriorMap Backend::snapshot() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  PriorMap m;
+  m.keyframe_voxel = prm_.keyframe_downsample;
+  for (int f = 0; f < graph_n_; f++) {
+    const Keyframe &kf = kfs_[f];
+    MapKeyframe k;
+    k.id = f;
+    k.t = kf.t;
+    k.pose = kf.world;
+    k.cloud = kf.cloud;
+    m.keyframes.push_back(k);
+    if (f > 0) {
+      MapEdge e;
+      e.from = f - 1;
+      e.to = f;
+      e.from_T_to = normalized(kfs_[f - 1].local.inverse() * kf.local);  // as in finalize_until
+      e.sigma_rot = prm_.graph.odom_sigma_rot;
+      e.sigma_trans = prm_.graph.odom_sigma_trans;
+      m.edges.push_back(e);
+    }
+  }
+  for (const LoopLog &l : loop_log_) {
+    if (!l.r.accepted || l.to >= graph_n_) continue;
+    MapEdge e;
+    e.from = l.from;
+    e.to = l.to;
+    e.loop = true;
+    e.from_T_to = l.r.target_T_source;
+    e.sigma_rot = prm_.graph.loop_sigma_rot;
+    e.sigma_trans = prm_.graph.loop_sigma_trans;
+    m.edges.push_back(e);
+  }
+  return m;
 }
 
 BackendStats Backend::stats() const {

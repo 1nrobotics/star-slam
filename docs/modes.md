@@ -83,7 +83,9 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 | 当前扫描的点云 | FAST-LIO2 的去畸变扫描（IMU 系）按发布的位姿变到世界系 |
 | 输出来自 | 后端节点 `star_slam_node` 自己（不经过 `star_slam_interface`），节点名同样是 `star_slam` |
 | `/star_slam/status` 多出的字段 | `keyframes`、`queue`（等后端处理的关键帧）、`loops`（接受的回环）、`backend_ms`（最新一个关键帧的处理耗时）、`max_jump_m`（上一秒内修正量让位姿跳了多远）、`resets` |
-| `/star_slam/finish` | 处理完积压，位姿图再优化一次；设了 `out_dir` 时写出逐帧位姿、关键帧、回环、耗时和 `map.pcd`（关键帧点云按最终位姿拼接，0.1 m）。不设就什么文件都不写 |
+| `/star_slam/finish` | 处理完积压，位姿图再优化一次；设了 `out_dir` 时写出逐帧位姿、关键帧、回环、耗时和 `map.pcd`（关键帧点云按最终位姿拼接，0.1 m）。不设就什么文件都不写。设了 `out_dir` 时还写地图目录 `out_dir/map/`（[map_localization.md](map_localization.md) 第 2.1 节） |
+| `/star_slam/save_map` | 服务 `std_srvs/Trigger`，只有 `star`：运行中把地图目录写到参数 `map_save_dir`（默认 `out_dir/map`），内容是此刻已进位姿图的关键帧 |
+| 订阅的 IMU | 只用来估计地图里的重力方向（参数 `imu_topic`，默认用 FAST-LIO2 配置里的 `common/imu_topic`） |
 | 输入时间倒退 | 后端清空重来（世界系随之换掉），`resets` 加 1 |
 | 不跳的位姿 | 不提供（2026-12-21 确认只给一个位姿）。需要时直接订阅 FAST-LIO2 的 `/Odometry` |
 

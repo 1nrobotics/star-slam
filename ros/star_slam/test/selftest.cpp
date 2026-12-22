@@ -10,6 +10,7 @@
 #include "star_slam/backend.h"
 #include "star_slam/local_ba.h"
 #include "star_slam/loop_closer.h"
+#include "star_slam/map_io.h"
 #include "star_slam/pose_graph.h"
 
 using namespace star_slam;
@@ -254,6 +255,30 @@ static void test_backend() {
   const bool loaded = pcl::io::loadPCDFile("/tmp/star_slam_selftest_map.pcd", map) == 0;
   CHECK(loaded && map.size() == map_points && map_points > 1000 && map_points < 20 * 6000,
         "map of the keyframes: %zu points written, %zu read back", map_points, map.size());
+  // The map directory: written and read back unchanged.
+  PriorMap saved = backend.snapshot();
+  saved.gravity.down = Eigen::Vector3d(0.1, -0.2, -0.97).normalized();
+  saved.gravity.samples = 1234;
+  std::string err;
+  PriorMap loaded_map;
+  const bool io_ok = save_map("/tmp/star_slam_selftest_mapdir", saved, &err) &&
+                     load_map("/tmp/star_slam_selftest_mapdir", &loaded_map, &err);
+  double pose_err = 0;
+  bool clouds_equal = io_ok && loaded_map.keyframes.size() == saved.keyframes.size() &&
+                      loaded_map.edges.size() == saved.edges.size();
+  for (size_t i = 0; clouds_equal && i < saved.keyframes.size(); i++) {
+    const MapKeyframe &a = saved.keyframes[i], &b = loaded_map.keyframes[i];
+    error(a.pose, b.pose, t, r);
+    pose_err = std::max(pose_err, t + r);
+    clouds_equal = a.id == b.id && a.t == b.t && a.cloud->size() == b.cloud->size();
+    for (size_t j = 0; clouds_equal && j < a.cloud->size(); j++)
+      clouds_equal = a.cloud->points[j].getVector3fMap() == b.cloud->points[j].getVector3fMap();
+  }
+  CHECK(clouds_equal && pose_err < 1e-9 && saved.edges.size() == saved.keyframes.size() - 1 &&
+            (loaded_map.gravity.down - saved.gravity.down).norm() < 1e-12 && loaded_map.gravity.samples == 1234,
+        "map directory: %zu keyframes, %zu edges written and read back (pose difference %.1e)%s%s",
+        loaded_map.keyframes.size(), loaded_map.edges.size(), pose_err, err.empty() ? "" : ", ", err.c_str());
+
   const Pose last = backend.add_scan(106.0, truth.back(), room_scan(truth.back(), 6000, 0.01));
   error(truth.back(), last, t, r);
   worst = t;
@@ -261,11 +286,35 @@ static void test_backend() {
         "pose by %.4f m", backend.keyframes(), worst);
 }
 
+static void test_gravity() {
+  // A body turning about a tilted axis while it stands still: the specific force is -g in the
+  // body frame. The odom frame is the body frame at the first pose, tilted by 20 deg.
+  const Eigen::Vector3d g_level(0, 0, -9.81);
+  const Eigen::Quaterniond tilt(Eigen::AngleAxisd(20 * M_PI / 180, Eigen::Vector3d(1, 1, 0).normalized()));
+  GravityEstimator est;
+  for (int i = 0; i <= 2000; i++) {  // 10 s at 200 Hz, poses at 10 Hz
+    const double t = 0.005 * i;
+    const Eigen::Quaterniond yaw(Eigen::AngleAxisd(0.6 * t, Eigen::Vector3d::UnitZ()));
+    const Eigen::Quaterniond level_T_body = yaw * tilt;          // body attitude in a level frame
+    const Eigen::Quaterniond odom_T_body = tilt.inverse() * level_T_body;  // odom = body at t = 0
+    if (i % 20 == 0) est.add_pose(t, odom_T_body);
+    est.add_imu(t, level_T_body.inverse() * -g_level);
+  }
+  const Gravity g = est.result();
+  const Eigen::Vector3d truth = tilt.inverse() * g_level.normalized();  // down in the odom frame
+  const double a = std::acos(std::min(1.0, g.down.dot(truth))) * 180 / M_PI;
+  const double a0 = std::acos(std::min(1.0, g.down_init.dot(truth))) * 180 / M_PI;
+  CHECK(a < 0.01 && a0 < 0.01 && std::fabs(g.mean_norm - 9.81) < 1e-3,
+        "gravity in a tilted odom frame: %.4f deg (mean of %ld samples), %.4f deg (first %ld)", a, g.samples, a0,
+        g.init_samples);
+}
+
 int main() {
   test_local_ba();
   test_loop();
   test_pose_graph();
   test_backend();
+  test_gravity();
   printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);
   return failures ? 1 : 0;
 }

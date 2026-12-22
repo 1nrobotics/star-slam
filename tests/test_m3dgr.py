@@ -123,8 +123,13 @@ def test_board_poses_agree_with_the_published_truth():
 
 def test_against_wheels():
     t = np.arange(0, 60, 0.1)
-    v = np.where(t < 30, 1.0, 0.5)                     # the trajectory slows down, the wheels do not
-    p = np.c_[np.cumsum(v) * 0.1, 0 * t, 0 * t]
-    w = ends.against_wheels((t, p, None), (np.arange(0, 61, 0.05), np.full(1220, 1.0)))
-    assert w["worst"] == pytest.approx(-5, abs=0.1) and 21 <= w["first_over"] <= 24
-    assert ends.against_wheels((t, p, None), (t, v))["first_over"] is None
+    true = np.c_[t, 0 * t, 0 * t]
+    q = np.tile(Rotation.from_euler("z", 90, degrees=True).as_quat(), (len(t), 1))   # drives along its own -y
+    wheel = (np.arange(0, 61, 0.05), np.full(1220, 1.0))
+    assert ends.against_wheels((t, true, q), wheel)["first_over"] is None
+    p = true.copy()
+    p[t > 40, 0] = 80 - t[t > 40]                      # turns back at the same speed: the path is as long
+    w = ends.against_wheels((t, p, q), wheel)
+    assert w["worst"] == pytest.approx(20, abs=0.1) and 30 <= w["first_over"] <= 31
+    ts, e = ends.since((t, p, q), wheel, 30)
+    assert ts[0] == pytest.approx(30) and np.interp(45, ts, e) == pytest.approx(10, abs=0.1)

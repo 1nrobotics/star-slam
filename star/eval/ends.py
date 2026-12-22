@@ -20,8 +20,10 @@ makes; PYTHON needs evo, colorama and tabulate) and stops if it disagrees with o
 Both sequences see the same board, so its place in the map (from the first pose of RUN) gives the
 true pose of this run's first and last pose in the map frame. Nothing is fitted to the run.
 
-`--wheel` compares the distance travelled in every 10 s with the robot's wheel odometry (from the
-bag as downloaded). A diagnostic, not a truth: it tells when a trajectory left the road in between.
+`--wheel` compares the displacement in every 10 s with the wheels' speed (from the bag as downloaded)
+along the trajectory's own heading. A diagnostic, not a truth: it tells when a trajectory left the
+road in between. `--wheel-from S` starts the dead reckoning at S seconds and prints when the
+trajectory is 0.5 m and 1 m away from it, and how far when the state of a localization run changes.
 
 Nothing is written to the run directory.
 """
@@ -144,19 +146,42 @@ def wheel_speed(bag: Path) -> tuple[np.ndarray, np.ndarray]:
     return tuple(np.array(sorted(rows)).T)
 
 
+def dead_reckoning(traj, wheel) -> np.ndarray:
+    """Positions from the wheels' speed along the trajectory's own heading, from its first pose. The
+    forward direction in the frame of the poses is the median over the trajectory's own steps."""
+    t, p, q = traj
+    R = Rotation.from_quat(q).as_matrix()
+    dt = np.diff(t)
+    v = np.interp((t[1:] + t[:-1]) / 2, *wheel)
+    step = np.einsum("nji,nj->ni", R[:-1], np.diff(p, axis=0)) / dt[:, None]   # in the frame of the pose
+    forward = np.median(step[v > 0.5] / v[v > 0.5, None], axis=0)
+    forward /= np.linalg.norm(forward)
+    return p[0] + np.concatenate([np.zeros((1, 3)), np.cumsum((R[:-1] @ forward) * (v * dt)[:, None], axis=0)])
+
+
 def against_wheels(traj, wheel, window: float = 10.0, limit: float = 1.0) -> dict:
-    """Length of the path minus that of the wheels in windows of `window` seconds: the largest
-    difference, and the start of the first window where it exceeds `limit` metres (or None)."""
+    """How far the displacement in windows of `window` seconds is from that of `dead_reckoning`: the
+    largest difference, and the start of the first window where it exceeds `limit` metres (or None)."""
     t, p, _ = traj
-    path = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
-    tw, v = wheel
-    wheels = np.concatenate([[0], np.cumsum(np.abs(v[1:] + v[:-1]) / 2 * np.diff(tw))])
-    at = np.arange(t[0], t[-1] - window, 1.0)
-    d = (np.interp(at + window, t, path) - np.interp(at, t, path)) - (np.interp(at + window, tw, wheels) - np.interp(at, tw, wheels))
-    over = np.flatnonzero(np.abs(d) > limit)
-    worst = int(np.argmax(np.abs(d)))
-    return {"worst": float(d[worst]), "worst_at": float(at[worst]), "first_over": float(at[over[0]]) if len(over) else None,
-            "wheels_m": float(np.interp(t[-1], tw, wheels) - np.interp(t[0], tw, wheels))}
+    d = p - dead_reckoning(traj, wheel)
+    j = np.searchsorted(t, t + window)
+    i = np.flatnonzero(j < len(t))
+    e = np.linalg.norm(d[j[i]] - d[i], axis=1)
+    over = np.flatnonzero(e > limit)
+    return {"worst": float(e.max()), "worst_at": float(t[i[e.argmax()]]), "first_over": float(t[i[over[0]]]) if len(over) else None}
+
+
+def since(traj, wheel, t0: float) -> tuple[np.ndarray, np.ndarray]:
+    """Stamps and the distance between the trajectory and dead reckoning that starts from its pose at `t0`."""
+    d = traj[1] - dead_reckoning(traj, wheel)
+    k = min(int(np.searchsorted(traj[0], t0)), len(d) - 1)
+    return traj[0][k:], np.linalg.norm(d[k:] - d[k], axis=1)
+
+
+def load_states(run: Path) -> list[tuple[float, str]]:
+    f = run / "star_slam" / "states.txt"
+    rows = [l.split() for l in f.read_text().splitlines() if not l.startswith("#")] if f.exists() else []
+    return [(float(r[0]), r[1]) for r in rows]
 
 
 def _run_dir(name: str) -> Path:
@@ -171,6 +196,7 @@ def main(argv=None):
     ap.add_argument("--map-run", help="the star run whose map these runs were localized in")
     ap.add_argument("--map-seq", choices=m3dgr.sequences(), help="its sequence")
     ap.add_argument("--wheel", action="store_true", help="also compare with the wheel odometry")
+    ap.add_argument("--wheel-from", type=float, metavar="S", help="dead reckoning from S seconds after the first scan")
     args = ap.parse_args(argv)
     if bool(args.map_run) != bool(args.map_seq):
         ap.error("--map-run and --map-seq go together")
@@ -181,7 +207,7 @@ def main(argv=None):
     perfect = official_numbers(first_T_last(gt, X), gt)
     print(f"{args.seq}: a perfect trajectory gets {perfect[0]:.2f} m, {perfect[1]:.2f} from the official script")
     map_traj = read_tum(_run_dir(args.map_run) / "traj_final.tum") if args.map_run else None
-    wheel = wheel_speed(m3dgr.raw_bag(args.seq)) if args.wheel else None
+    wheel = wheel_speed(m3dgr.raw_bag(args.seq)) if args.wheel or args.wheel_from is not None else None
     for name in args.run:
         run = _run_dir(name)
         print(f"## {run.name}")
@@ -203,11 +229,17 @@ def main(argv=None):
                         sys.exit(1)
             else:
                 print(f"{f.name}: no drift: no pose while the robot stands at the {'start' if not ends[0] else 'end'}; {span}")
-            if wheel is not None:
+            if args.wheel:
                 w = against_wheels(traj, wheel)
-                first = "never" if w["first_over"] is None else f"first at {w['first_over'] - info['first_scan']:.0f} s"
-                print(f"    wheels: {w['wheels_m']:.1f} m; largest difference in 10 s {w['worst']:+.2f} m "
-                      f"at {w['worst_at'] - info['first_scan']:.0f} s; more than 1 m: {first}")
+                first = "never" if w["first_over"] is None else f"first from {w['first_over'] - info['first_scan']:.0f} s"
+                print(f"    wheels: largest difference in 10 s {w['worst']:.2f} m "
+                      f"(from {w['worst_at'] - info['first_scan']:.0f} s); more than 1 m: {first}")
+            if args.wheel_from is not None:
+                ts, e = since(traj, wheel, info["first_scan"] + args.wheel_from)
+                at = [f"{x} m at {ts[np.argmax(e > x)] - info['first_scan']:.1f} s" for x in (0.5, 1.0) if (e > x).any()]
+                at += [f"{np.interp(a, ts, e):.1f} m when {b} at {a - info['first_scan']:.1f} s"
+                       for a, b in load_states(run) if a > ts[0] and f.name == "traj_imu.tum"]
+                print(f"    against dead reckoning from {args.wheel_from:g} s: {'; '.join(at) or f'at most {e.max():.2f} m'}")
             if map_traj is not None and f.name != "traj_fast_lio.tum":   # that one is in its own frame
                 boards = board_poses()
                 for end, ok in ((False, ends[0]), (True, ends[1])):

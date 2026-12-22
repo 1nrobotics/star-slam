@@ -89,6 +89,24 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 | 输入时间倒退 | 后端清空重来（世界系随之换掉），`resets` 加 1 |
 | 不跳的位姿 | 不提供（2026-12-21 确认只给一个位姿）。需要时直接订阅 FAST-LIO2 的 `/Odometry` |
 
+### 3a. `star` 模式在已有地图上定位（`map_dir`）
+
+```
+roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> backend_config:=<后端的配置> map_dir:=<地图目录>
+```
+
+地图目录是一次 `star` 建图运行写的 `out_dir/map/`（[map_localization.md](map_localization.md)）。这时不建图，地图固定。输出和建图时不同（2026-12-22 确认）：
+
+| 输出 | 内容 |
+|---|---|
+| TF `odom → imu` | FAST-LIO2 的位姿，从第一帧起，连续 |
+| TF `map → odom` | 地图匹配的修正量，定位上以后才有；跟丢时保持最后的值 |
+| `/star_slam/odometry`、`/star_slam/cloud_registered` | 在 `map` 系，定位上以后才发；修正时会跳 |
+| `/star_slam/status` | `loc_state`（`searching` / `localized` / `lost`）、`matches`（接受 / 尝试）、`searches`（找到 / 搜索）、`lost`、`misses`、`last_match_age_s`、`dist_since_match_m`、`last_correction_m` |
+| 初值 | 默认是地图的第一个关键帧（从建图的起点出发）；参数 `localization/init_pose`；运行中 rviz 的 `/initialpose`（`map` 系）。在初值 5 m 内、所有航向上搜索 |
+| `/star_slam/finish` | 设了 `out_dir` 时写出逐帧位姿（地图系，最终位姿图）、本次关键帧、全部配准记录；不写新地图 |
+| `/star_slam/save_map` | 不可用（定位不建图） |
+
 ## 4. 离线验证走同一条路径
 
 `star run slam|lio|star --seq <序列>`：容器里用**同一个 launch 文件**启动，录下 `/star_slam/odometry`，评测的就是这个话题上的位姿。`slam` 模式下结束时调用的也是 `/star_slam/finish` 服务。

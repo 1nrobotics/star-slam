@@ -195,3 +195,12 @@
   - 方案写在 [map_localization.md](map_localization.md)：存关键帧地图目录；定位时 FAST-LIO2 不动，后端拿关键帧配固定地图（推荐的 L1）；初值 + 附近搜索；跟丢的状态机；用对齐 M 评测
   - 确认：L1；有初值 + 附近搜索；定位模式用 `map → odom → imu`，`/star_slam/odometry` 在地图系、定位上才发；lightning-lm 不跑；认错门槛 0.5 m（map_localization.md 第 6 节）
   - M1（存地图）：`star` 模式 `finish` 时写地图目录 `out_dir/map/`（关键帧位姿和点云、位姿图的边、`map.pcd`、`map.json` 里的重力方向），新服务 `/star_slam/save_map`。估计逻辑没动：smoke 和 construction_seq2 的回放和 12-21 逐字节相同；smoke 完整运行 0.051 m、交叉验证 OK（各 1 次）。重力的整段平均和按 FAST-LIO2 做法的初值差 0.36°。`save_map` 服务运行中调用没试过；回放的运行没有 IMU，地图里没有重力
+- M2–M4（在地图上定位）：`6bee3e8`。后端拿关键帧对固定的地图做 GICP，在初值附近搜索，找到后要再确认一次，跟丢后进入 `lost`；定位模式下 TF 是 `map → odom → imu`。实现说明在 [map_localization.md](map_localization.md) 第 8 节
+  - 跑了 6 次定位、3 次建图，都是 1 倍速、各 1 次。结果在 [results/map_localization.md](results/map_localization.md)，交叉验证都 OK
+  - 对齐 M（实时发布的位姿）：construction 0.052 m 和 0.046 m（不算 MS0004）；stadtgarten_seq2 → seq1 0.186 m；stadtgarten_seq1 → seq2 0.507 m（两条序列只部分重合，跟丢 3 次，最长一次搜索 58 s，生效时跳 0.84 m）
+  - 从 300 s 开始、没有初值的那次：114 次搜索都没找到，整段不发布（没有全局重定位）。给了偏 2 m / 30° 的初值，那次定上了，0.058 m
+- 没解决 / 要问的：
+  - **selftest「另一个地方的地图」不稳定**：同一个镜像跑 12 次失败 9 次。失败时，一个错 7.2 m 的位姿被接受了（内点率约 0.53）。原因是测试依赖线程时序，也说明错误匹配能通过搜索和确认。镜像构建会跑 selftest，所以现在构建不一定能过。这一条等决定
+  - 工作区里还有没提交的改动：`states.txt` 记录状态切换的时刻；`matches.txt` 里搜索失败的行类别改成 1。这些改动碰上上一条，构建不通过，没有提交也没有跑
+  - stadtgarten_seq1 → seq2 上「认错」几次给不出准数：输出里没有状态切换的时刻
+  - TudoRun（M5）、运行中调 `save_map`、`/initialpose`、`star live star --map` 都没做

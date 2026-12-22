@@ -1,6 +1,6 @@
 # 存地图和在地图上重定位（`star` 模式）：对比、方案和计划
 
-2026-12-22。状态：方案已确认（第 6 节）；**M1 已实现并验证（第 7 节）**，M2–M6 没做。分支 `feature/map-localization`（从 `main` 的 `d754023` 开出）。
+2026-12-22。状态：方案已确认（第 6 节）；**M1 已实现并验证（第 7 节）；M2–M4 已实现（`6bee3e8`，第 8 节），第一轮结果在 [results/map_localization.md](results/map_localization.md)，有一个没解决的问题（selftest 不稳定，暴露出错误匹配能被接受）**；M5（TudoRun）、M6 的正式结果没做。分支 `feature/map-localization`（从 `main` 的 `d754023` 开出）。
 
 目标：`star` 模式（FAST-LIO2 + 我们的后端，[star_slam_node.md](star_slam_node.md)）能
 
@@ -164,3 +164,15 @@
 - `~save_map` 服务在运行中调用没有试过（`finish` 时写地图走的是同一个函数）。
 - 只有后端回放（`--replay`）的运行没有 IMU，地图里的重力是 0 向量，日志写「gravity unknown」。M2 读到这样的地图时要报错或者退回到搜索全部姿态，到时定。
 - 「和 FAST-LIO2 初值差 0.36°」比的是我们按它的做法算的初值，不是它内部最终的重力估计（它不输出）。
+
+## 8. M2–M4：实现（2026-12-22）
+
+M3 和 M4 在同一个提交里（`6bee3e8`）。代码在 `ros/star_slam/src/localizer.cpp`，参数在 `configs/rtk_slam/star_slam_mid360.yaml` 的 `localization:` 一节，用法见 [modes.md](modes.md) 第 3a 节。和第 2 节的方案相比有这些不同：
+
+- 状态只有 `searching` → `localized` → `lost` 三个，没有 `waiting`：一开机就在初值附近搜索。初值默认取地图的第一个关键帧，也可以用 `~localization/init_pose` 或 `/initialpose` 给。
+- 搜索的做法：候选位置是初值本身，加上半径 5 m 内的地图关键帧（间隔至少 2 m，最多 8 个）。每个位置试 18 个朝向，绕地图的重力轴转；滚转和俯仰用重力对齐。每个候选先做一次粗 GICP 排序，最好的 3 个再用精配准和检查。两个候选都通过、相差超过 1 m 或 10°、内点率相差不到 0.05 时算歧义，都不要。找到的位姿要等下一个关键帧也匹配上（修正量 ≤ 0.3 m、≤ 2°）才进入 `localized`。
+- 搜索只在最新的关键帧上做，排在后面的关键帧跳过。
+- `lost` 状态下照样发布位姿（只靠 FAST-LIO2 推算），搜索半径按跟丢以后走过的路变大：5 m 加上每米 0.1 m，最大 30 m。
+
+验证（各 1 次）：selftest 有三项（初值偏 0.3 m / 3°，初值偏 4 m / 120°，另一个地方的地图）。smoke 在自己的地图里定位，79/79 次匹配接受，对齐 M 0.051 m。smoke 全程建图 0.051 m，交叉验证 OK。完整序列的结果和发现的问题见 [results/map_localization.md](results/map_localization.md)。
+

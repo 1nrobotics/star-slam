@@ -1,6 +1,6 @@
 # 存地图和在地图上重定位（`star` 模式）：对比、方案和计划
 
-2026-12-22。状态：方案已确认（第 6 节）；M1–M4 已实现并验证（第 7、8 节）；第二轮（拒绝错的地图、退化检测、输出平滑、分支定界搜索，第 10 节）已实现，selftest 全部通过。结果在 [results/map_localization.md](results/map_localization.md)。M5（TudoRun）没做。分支 `feature/map-localization`（从 `main` 的 `d754023` 开出）。
+2026-12-22。状态：方案已确认（第 6 节）；M1–M4 已实现并验证（第 7、8 节）；第二轮（拒绝错的地图、退化检测、输出平滑、分支定界搜索，第 10 节）已实现，selftest 全部通过，全部序列重跑过。结果在 [results/map_localization.md](results/map_localization.md)。M5（TudoRun）没做。分支 `feature/map-localization`（从 `main` 的 `d754023` 开出）。
 
 目标：`star` 模式（FAST-LIO2 + 我们的后端，[star_slam_node.md](star_slam_node.md)）能
 

@@ -12,6 +12,7 @@
 | PCL、Eigen、Ceres（Ubuntu 20.04 的包） | 镜像里 apt 安装 | BSD / MPL-2.0 / BSD | `ros/star_slam` 的回环验证用 PCL 的 GICP；Ceres 是 HBA 的依赖 |
 | STD (hku-mars) | **未引入** | 不明确 | 仓库的 LICENCE 文件是 GPL-2.0，README 写「仅限个人和学术使用，商用请联系」，两者矛盾；并且它需要 Ceres ≥ 2.1（镜像里是 1.14）。所以回环没有用它，等确认 |
 | lightning-lm (gaoxiang12) | 不放进仓库，不集成进系统；只在对比评估时克隆固定 commit（`89d6347`）编译 | **无 LICENSE**（`package.xml` 里是 `TODO`，默认保留所有权利） | 不复制、不改写其代码。目前只在仓库外做过探查运行（[lightning_lm_notes.md](lightning_lm_notes.md)）；仓库和系统镜像里没有它的代码 |
+| FAST_LIO_LOCALIZATION (HViktorTsoi) | 不放进仓库，不集成进系统；只在对比评估时克隆固定 commit（`2bc274e`） | GPL-2.0 | 只运行了它的两个脚本（改了一个视场角参数），见 [results/map_localization.md](results/map_localization.md) A2。没有复制它的代码 |
 | rtk-slam-eval | 只在交叉验证时临时 clone，不放进仓库 | **无 LICENSE**（默认保留所有权利） | 不复制、不改写其代码 |
 | RTK-SLAM 数据集 | 运行时下载到 `$STAR_DATA_ROOT` | CC BY 4.0 | 再分发片段时需要署名、注明改动 |
 | TudoRun 数据集（RESPLE，ASIG-Lab） | 运行时下载到 `$STAR_DATA_ROOT`（`star fetch tudorun`，固定 revision） | **AGPL-3.0**（Hugging Face 卡片） | 不进仓库、不再分发；仓库里只有地址、大小和 sha256。AGPL 用在数据上的范围没有核实，要分发片段、转换后的 bag 或渲染的视频之前先确认。见 [datasets/tudorun/README.md](../datasets/tudorun/README.md) |

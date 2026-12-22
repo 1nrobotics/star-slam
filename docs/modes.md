@@ -101,9 +101,10 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 |---|---|
 | TF `odom → imu` | FAST-LIO2 的位姿，从第一帧起，连续 |
 | TF `map → odom` | 地图匹配的修正量，定位上以后才有；跟丢时保持最后的值 |
-| `/star_slam/odometry`、`/star_slam/cloud_registered` | 在 `map` 系，定位上以后才发；修正时会跳 |
-| `/star_slam/status` | `loc_state`（`searching` / `localized` / `lost`）、`matches`（接受 / 尝试）、`searches`（找到 / 搜索）、`lost`、`misses`、`last_match_age_s`、`dist_since_match_m`、`last_correction_m` |
-| 初值 | 默认是地图的第一个关键帧（从建图的起点出发）；参数 `localization/init_pose`；运行中 rviz 的 `/initialpose`（`map` 系）。在初值 5 m 内、所有航向上搜索 |
+| `/star_slam/odometry`、`/star_slam/cloud_registered` | 在 `map` 系，定位上以后才发。小的修正按最多 0.1 m/s、2°/s 走完；大于 0.3 m 或 3° 的一步到位 |
+| `/star_slam/correction_jump` | `geometry_msgs/TransformStamped`，`新_T_旧`（`map` 系）：修正一步到位时发一条，下游据此清掉旧的局部规划。第一次定位上不发 |
+| `/star_slam/status` | `loc_state`（`searching` / `localized` / `lost`）、`matches`（接受 / 尝试）、`searches`（找到 / 搜索）、`lost`、`misses`、`last_match_age_s`、`dist_since_match_m`、`last_correction_m`；`pending_correction_m`（还没走完的修正）、`jumps`（一步到位的次数）、`constrained`（上次接受的匹配约束住几个方向，满分 6）、`degenerate`（没约束住 6 个的次数）、`dist_since_full_match_m` |
+| 初值 | 默认是地图的第一个关键帧（从建图的起点出发）；参数 `localization/init_pose`；运行中 rviz 的 `/initialpose`（`map` 系）。先在初值 5 m 内、所有航向上搜索，没有再搜整张地图（`localization/global_search`），所以初值可以不给 |
 | `/star_slam/finish` | 设了 `out_dir` 时写出逐帧位姿（地图系，最终位姿图）、本次关键帧、全部配准记录；不写新地图 |
 | `/star_slam/save_map` | 不可用（定位不建图） |
 

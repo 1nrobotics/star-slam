@@ -213,6 +213,16 @@
   - 重跑时发现：从走动中启动时，只用开头 20 个 IMU 样本的重力方向错 5–8°，找对了地方也被拒绝。改成平均值后全部重跑
   - FAST_LIO_LOCALIZATION（各 1 次，探查数字）：检查点精度相当；约束弱的一段它偏到约 1.1 m，我们 0.11 m；初值偏 2 m / 30° 时它定不上
 - 没解决 / 要问的：
-  - 退化检测在真实数据上没有触发过，只有合成走廊的验证；没有长走廊、重复楼层的数据
+  - 退化检测在真实数据上没有触发过，只有合成走廊的验证；没有长走廊、重复楼层的数据（长走廊的数据在下面 M3DGR 那一条里补上了）
   - stadtgarten_seq1 → seq2：跟丢 4 次，其中一段 450 s 匹配不上只能推算，找回时跳 1.15 m；`localized` 时有 1 个检查点 0.62 m（地图误差还是匹配误差分不清）
   - TudoRun（M5）、运行中调 `save_map`、`/initialpose`、`star live star --map`、真机都没做
+- 「推送开 PR，把结果总结放在 PR 上；去公开数据集里找长走廊这种退化场景，引入评测」
+  - 开了 #9（`feature/map-localization`）
+  - 选了 M3DGR 的 Corridor01、Corridor02（轮式机器人 + Mid-360，真值只有首尾相对位姿）。`star fetch m3dgr` 下载和转换，`python -m star.eval.ends` 算首尾误差，并和没有改过的官方脚本对数（对过的轨迹都一致）；还能用轮速判断轨迹从什么时候走偏。核实记录在 [datasets/m3dgr/README.md](../datasets/m3dgr/README.md)，结果在 [results/m3dgr.md](results/m3dgr.md)。配置、阈值和 `ros/` 的代码没有改，镜像没有重新构建，没有跑 smoke
+  - 9 次运行（Corridor02 上 `star` 建图和定位各 2 次，其余各 1 次）：Corridor01 能过（`lio` 0.111 m，`star` 0.038 m，`slam` 1.247 m）；Corridor02 三种模式都失败，FAST-LIO2 从约 179 s 沿走廊打滑
+  - 退化检测第一次在真实数据上触发（67 次），判断对，但约束不住的方向交给了正在打滑的 FAST-LIO2；位姿偏到约 69 m 才报 `lost`。建图的回环检测在走廊里接受了 2 个错的闭环
+  - 犯的错：第一批运行用了重复的名字，`slam` 写进了 `star` 的目录。那个目录作废，Corridor01 重跑了
+- 没解决 / 要问的：
+  - Corridor02 的失败要不要处理、怎么处理（[results/m3dgr.md](results/m3dgr.md) 第 5 节）：退化太久不再算 `localized`、回环也做退化判断、接入轮速
+  - Corridor01 的 bag 和官方 sha256 不一致，真值和我们从图像解的差约 1°，原因不知道
+  - 为什么 Corridor01 不打滑、`slam` 在 Corridor01 上为什么没有加上闭环，都没有查；重复楼层的数据还没有

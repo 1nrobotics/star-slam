@@ -16,6 +16,7 @@
 | rtk-slam-eval | 只在交叉验证时临时 clone，不放进仓库 | **无 LICENSE**（默认保留所有权利） | 不复制、不改写其代码 |
 | RTK-SLAM 数据集 | 运行时下载到 `$STAR_DATA_ROOT` | CC BY 4.0 | 再分发片段时需要署名、注明改动 |
 | TudoRun 数据集（RESPLE，ASIG-Lab） | 运行时下载到 `$STAR_DATA_ROOT`（`star fetch tudorun`，固定 revision） | **AGPL-3.0**（Hugging Face 卡片） | 不进仓库、不再分发；仓库里只有地址、大小和 sha256。AGPL 用在数据上的范围没有核实，要分发片段、转换后的 bag 或渲染的视频之前先确认。见 [datasets/tudorun/README.md](../datasets/tudorun/README.md) |
+| M3DGR 数据集（sjtuyinjie） | 运行时下载到 `$STAR_DATA_ROOT`（`star fetch m3dgr`，固定 commit `5fc892c8` 和 sha256）；官方脚本 `ArUco_evaluate.py` 随 commit 克隆，不放进仓库 | MIT（仓库的 LICENSE） | 不进仓库、不再分发。MIT 是否也覆盖数据，上游没有写明，要分发片段、转换后的 bag 或渲染的视频之前先确认。见 [datasets/m3dgr/README.md](../datasets/m3dgr/README.md) |
 | RESPLE 代码（ASIG-X） | **未引入** | GPL-3.0 | 只读了 README 和一个配置文件来核对外参，没有用也没有复制它的代码 |
 
 ## 与 Apache-2.0 的边界

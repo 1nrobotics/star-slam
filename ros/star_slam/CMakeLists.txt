@@ -29,7 +29,7 @@ target_include_directories(star_slam_local_ba PRIVATE ${BALM_DIR}/include ${BALM
 target_compile_options(star_slam_local_ba PRIVATE -w)
 target_link_libraries(star_slam_local_ba ${catkin_LIBRARIES} ${PCL_LIBRARIES} pthread)
 
-add_library(star_slam_backend STATIC src/backend.cpp src/pose_graph.cpp src/loop_closer.cpp src/map_io.cpp)
+add_library(star_slam_backend STATIC src/backend.cpp src/pose_graph.cpp src/loop_closer.cpp src/map_io.cpp src/localizer.cpp)
 target_link_libraries(star_slam_backend star_slam_local_ba ${catkin_LIBRARIES} ${PCL_LIBRARIES} gtsam pthread)
 
 add_executable(star_slam_node src/star_slam_node.cpp)

@@ -9,6 +9,7 @@
 
 #include "star_slam/backend.h"
 #include "star_slam/local_ba.h"
+#include "star_slam/localizer.h"
 #include "star_slam/loop_closer.h"
 #include "star_slam/map_io.h"
 #include "star_slam/pose_graph.h"
@@ -309,12 +310,79 @@ static void test_gravity() {
         g.init_samples);
 }
 
+static void test_localizer() {
+  // A map of the room from 8 keyframes; a second run along another path in the same room, whose
+  // odom frame is the map frame moved by 1.5 m and turned by 30 deg. The initial guess (first
+  // keyframe of the run) is the truth off by 0.3 m and 3 deg.
+  auto map = std::make_shared<PriorMap>();
+  for (int i = 0; i < 8; i++) {
+    MapKeyframe k;
+    k.id = i;
+    k.t = i;
+    k.pose = pose(2 + i, 2 + 0.4 * i, 1.2, 15 * i);
+    k.cloud = room_scan(k.pose, 20000, 0.01);
+    map->keyframes.push_back(k);
+  }
+  const Pose map_T_odom = pose(1.5, -0.5, 0.1, 30);
+  LocalizerParams prm;
+  prm.scans_per_keyframe = 2;
+  const Pose first = pose(1.5, 2.5, 1.3, 0);  // truth of the run's first keyframe (i = 0 below)
+  Localizer loc(prm, map, first * pose(0.2, 0.2, 0.1, 3));
+  PoseVec truth;  // map_T_body
+  Pose est = Pose::Identity();
+  bool localized = false;
+  for (int i = 0; i < 30; i++) {
+    truth.push_back(pose(1.5 + 0.25 * i, 2.5 + 0.1 * i, 1.3, -1.5 * i));
+    const Pose odom = map_T_odom.inverse() * truth[i];
+    localized = loc.add_scan(10 + 0.1 * i, odom, room_scan(truth[i], 6000, 0.01), &est);
+  }
+  loc.finish("");
+  const LocStats st = loc.stats();
+  localized = loc.add_scan(13.0, map_T_odom.inverse() * truth.back(), room_scan(truth.back(), 6000, 0.01), &est);
+  double t, r;
+  error(map_T_odom, est, t, r);
+  CHECK(localized && st.accepted >= 10 && t < 0.03 && r < 0.3,
+        "localization in a prior map from a 0.3 m / 3 deg guess: %d / %d matches, map_T_odom error %.4f m %.3f deg",
+        st.accepted, st.tried, t, r);
+  // A guess 4 m and 120 deg off: found by the search (radius 5 m, all headings) and confirmed.
+  Localizer far(prm, map, first * pose(3, -2.5, 0, 120));
+  for (int i = 0; i < 30; i++)
+    localized = far.add_scan(10 + 0.1 * i, map_T_odom.inverse() * truth[i], room_scan(truth[i], 6000, 0.01), &est);
+  far.finish("");
+  const LocStats sf = far.stats();
+  localized = far.add_scan(13.0, map_T_odom.inverse() * truth.back(), room_scan(truth.back(), 6000, 0.01), &est);
+  error(map_T_odom, est, t, r);
+  CHECK(localized && sf.found >= 1 && t < 0.03 && r < 0.3,
+        "search from a 4 m / 120 deg guess: %d of %d searches found, map_T_odom error %.4f m %.3f deg", sf.found,
+        sf.searches, t, r);
+  // A map of another place (the room stretched to 1.6 x 0.6): nothing is accepted, nothing published.
+  auto other = std::make_shared<PriorMap>(*map);
+  for (MapKeyframe &k : other->keyframes) {
+    Cloud::Ptr c(new Cloud);
+    for (const auto &q : room_scan(k.pose, 20000, 0.01)->points) {
+      const Eigen::Vector3d w = k.pose * q.getVector3fMap().cast<double>();
+      const Eigen::Vector3d s = k.pose.inverse() * Eigen::Vector3d(1.6 * w.x(), 0.6 * w.y(), w.z());
+      c->push_back(pcl::PointXYZ(s.x(), s.y(), s.z()));
+    }
+    k.cloud = c;
+  }
+  Localizer wrong(prm, other, first * pose(0.2, 0.2, 0.1, 3));
+  bool any = false;
+  for (int i = 0; i < 30; i++)
+    any |= wrong.add_scan(10 + 0.1 * i, map_T_odom.inverse() * truth[i], room_scan(truth[i], 6000, 0.01), &est);
+  wrong.finish("");
+  const LocStats sw = wrong.stats();
+  CHECK(!any && sw.accepted == 0, "in a map of another place nothing is accepted (%d searches, %d found)",
+        sw.searches, sw.found);
+}
+
 int main() {
   test_local_ba();
   test_loop();
   test_pose_graph();
   test_backend();
   test_gravity();
+  test_localizer();
   printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);
   return failures ? 1 : 0;
 }

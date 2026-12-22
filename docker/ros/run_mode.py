@@ -76,6 +76,7 @@ def main():
     ap.add_argument("--mode", required=True, choices=sorted(UPSTREAM))
     ap.add_argument("--config", required=True, help="parameters of the upstream node (star: FAST-LIO2's)")
     ap.add_argument("--backend-config", help="star: the back end's parameters")
+    ap.add_argument("--map-dir", help="star: localize in this saved map (docs/map_localization.md)")
     ap.add_argument("--out", required=True)
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--bag")
@@ -90,6 +91,8 @@ def main():
     args = ap.parse_args()
     if (args.mode == "star") != bool(args.backend_config):
         ap.error("--backend-config is for the star mode, and it needs one")
+    if args.map_dir and args.mode != "star":
+        ap.error("--map-dir is for the star mode")
     os.makedirs(args.out, exist_ok=True)
     with open(args.config) as f:
         cfg = yaml.safe_load(f)
@@ -133,6 +136,8 @@ def main():
         launch_args = [f"mode:={args.mode}", f"config:={args.config}", f"sim_time:={str(sim_time).lower()}"]
         if args.mode == "star":
             launch_args += [f"backend_config:={args.backend_config}", f"out_dir:={backend_dir}", "record_realtime:=true"]
+            if args.map_dir:
+                launch_args.append(f"map_dir:={args.map_dir}")
         launch = subprocess.Popen(["roslaunch", "star_slam", "star_slam.launch"] + launch_args,
                                   stdout=log, stderr=subprocess.STDOUT, cwd=args.out)
         procs.append(launch)

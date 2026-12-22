@@ -158,7 +158,12 @@ def format_summary(s: dict) -> str:
     if s["after"] is not None:
         if "realtime_in_map_frame" in s:
             r = s["realtime_in_map_frame"]
-            lines.append(f"real-time pose in the map frame {r['after_first_edge_s']:.1f} s after the scan of the first loop "
-                         f"(correction {r['correction']['rotation_deg']:.1f} deg, {r['correction']['translation_m']:.2f} m)")
+            if "correction" in r:
+                lines.append(f"real-time pose in the map frame {r['after_first_edge_s']:.1f} s after the scan of the first "
+                             f"loop (correction {r['correction']['rotation_deg']:.1f} deg, "
+                             f"{r['correction']['translation_m']:.2f} m)")
+            else:  # star localization: published only once localized
+                lines.append(f"real-time poses published from {r['after_first_edge_s']:.1f} s after the keyframe of "
+                             "the first match with the map")
         lines.append(f"only checkpoints after t = {s['after']:.3f}; skipped: {s['skipped_before_relocalisation'] or 'none'}")
     return "\n".join(lines)

@@ -111,7 +111,12 @@ def _print_trajectories(info):
         print(f"WARNING: Voxel-SLAM reset after initialising; sessions {ex['sessions']}, "
               f"the trajectories are those of {ex['session']} only")
     m = ex.get("prior_map")
-    if m:
+    loc = ex.get("localization")
+    if loc:
+        print(f"localization: {loc['accepted']} / {loc['tried']} matches with the map accepted; " +
+              (f"first one at the keyframe of {loc['first_match_time']:.2f}, poses published from "
+               f"{m['realtime_from']:.2f}" if m["relocalised"] else "NOT localized: nothing was published"))
+    elif m:
         print(f"prior map: {m['candidates']} loop candidates, {m['above_threshold']} above the threshold, "
               f"{m['icp_passed']} passed ICP; " +
               (f"first loop to the map at the scan {m['first_edge_after_s']:.1f} s after the first pose" if m["relocalised"]
@@ -196,8 +201,12 @@ def _eval_map_frame(d, exclude):
               "no map-frame evaluation\n")
         return
     from .export import read_tum
-    rt = map_frame.in_map_frame_from(read_tum(d / "traj_imu.tum"), read_tum(d / "traj_final.tum"),
-                                     reloc["first_edge_time"])
+    if "realtime_from" in reloc:
+        # star localization: only map-frame poses are published, from this time on
+        rt = {"time": reloc["realtime_from"], "after_first_edge_s": reloc["realtime_from"] - reloc["first_edge_time"]}
+    else:
+        rt = map_frame.in_map_frame_from(read_tum(d / "traj_imu.tum"), read_tum(d / "traj_final.tum"),
+                                         reloc["first_edge_time"])
     if rt is None:
         print(f"{d.name}: the real-time trajectory never came into the map frame; only the final one is evaluated\n")
     for ex in [()] + ([exclude] if exclude else []):
@@ -271,7 +280,8 @@ def main(argv=None):
     r.add_argument("--rate", type=float, default=1.0, help="rosbag play rate")
     r.add_argument("--start", type=float, default=0.0, metavar="S",
                    help="modes: skip the first S seconds of the bag")
-    r.add_argument("--map", metavar="RUN", help="slam: load the map saved by this slam run and relocalise "
+    r.add_argument("--map", metavar="RUN", help="star: localize in the map saved by this star run "
+                   "(docs/map_localization.md); slam: load the map saved by this slam run and relocalise "
                    "in it (Voxel-SLAM multi-session, docs/map_reuse.md)")
     r.add_argument("--map-jud", type=float, metavar="X", help="--map: loop score threshold for the loaded "
                    "sessions (default: Loop/jud_default of the config)")

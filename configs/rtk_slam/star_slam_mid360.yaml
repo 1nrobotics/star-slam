@@ -53,3 +53,31 @@ star_slam:
         odom_sigma_trans: 0.01     # [star] m per keyframe step
         loop_sigma_rot: 0.003      # [star] rad
         loop_sigma_trans: 0.03     # [star] m
+    # Localization on a prior map (launch arg map_dir; docs/map_localization.md). Registration and
+    # its checks are the loop closer's (loop: above) unless given here; keyframes as above.
+    localization:
+        source_keyframes: 3    # [star] this keyframe and the two before it (~3 s), as the loop
+                               #        closer's submaps (submap_half_width 2 = 5 keyframes) are of a similar size
+        target_radius: 10.0    # [star] m; map keyframes this close to the predicted position ...
+        target_keyframes: 10   # [star]    ... at most 10, nearest first
+        match_sigma_rot: 0.003     # [star] rad; an accepted match as a prior: the loop sigmas (graph: above)
+        match_sigma_trans: 0.03    # [star] m
+        # Search: in state searching (around the guess) and lost (around the prediction).
+        search_radius: 5.0         # [star] m around the guess; candidate positions = the guess + map keyframes
+        search_spacing: 2.0        # [star] m    at least this far apart, at most search_positions of them
+        search_positions: 8        # [star]
+        search_yaw_step_deg: 20.0  # [star] all headings about the gravity axis (18 per position); a candidate is at
+                                   #        most 10 deg off. How far off the coarse GICP still converges was not measured
+        lost_radius_per_m: 0.1     # [star] lost: radius grows by 10 % of the path since the last match (chosen
+                                   #        well above FAST-LIO2's drift on the acceptance sequences) ...
+        max_search_radius: 30.0    # [star] m ... up to this
+        coarse_downsample: 0.4     # [star] m; coarse registration of every candidate, only for ranking: twice the
+        coarse_max_correspondence: 2.0  # [star] m   fine downsample, correspondences as far as the 20 deg grid can be off at 5 m
+        coarse_inlier_distance: 0.4     # [star] m   (2 x the fine one, as the voxel)
+        coarse_best: 3             # [star] best three refined with the fine registration and checks (loop: above)
+        distinct_trans: 1.0        # [star] m    two refined candidates further apart than this ...
+        distinct_rot_deg: 10.0     # [star] deg  ... (or turned more) whose inlier ratios are closer than
+        ambiguous_margin: 0.05     # [star]      this: ambiguous, neither is taken
+        confirm_trans: 0.3         # [star] m    a found pose is taken only when the next keyframe, predicted with it,
+        confirm_rot_deg: 2.0       # [star] deg  matches with a correction this small (chosen, not measured)
+        lost_after: 10             # [star] keyframes (~10 s moving) without a match: localized -> lost

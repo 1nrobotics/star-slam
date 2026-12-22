@@ -30,6 +30,9 @@ class PoseGraph {
   // add_prior before the next update), and an absolute pose measurement of keyframe `id`.
   void add_start(int id, const Pose &initial);
   void add_prior(int id, const Pose &pose, double sigma_rot, double sigma_trans);
+  // The same with a full covariance (body frame of `pose`, order rotation, translation) and, for
+  // huber_k > 0, a Huber kernel on the norm of the whitened error.
+  void add_prior(int id, const Pose &pose, const Eigen::Matrix<double, 6, 6> &covariance, double huber_k);
   void update(int extra_iterations = 0);
   Pose pose(int id) const;
   int size() const;

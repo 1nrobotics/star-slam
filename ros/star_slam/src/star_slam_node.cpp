@@ -28,6 +28,9 @@
 //      TF ~odom_frame -> ~body_frame   FAST-LIO2's pose, from the first scan on
 //      TF ~map_frame -> ~odom_frame    the correction, once localized
 //      ~odometry, ~cloud_registered    in ~map_frame, once localized
+//      ~correction_jump geometry_msgs/TransformStamped  the correction was changed in one step by
+//                                      more than the smoother's limits: new_T_old in ~map_frame
+//                                      (correction_smoother.h); smaller changes fade in
 //      ~finish writes scan_poses.txt, keyframes.txt, matches.txt (and realtime_poses.txt) to out_dir
 //
 // When the input stamps go backwards (a bag started again, FAST-LIO2 restarted) the back end
@@ -57,6 +60,7 @@
 #include <sensor_msgs/Imu.h>
 
 #include "star_slam/backend.h"
+#include "star_slam/correction_smoother.h"
 #include "star_slam/localizer.h"
 #include "star_slam/map_io.h"
 
@@ -130,19 +134,41 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/search_radius", p.search_radius, p.search_radius);
   pnh.param("localization/lost_radius_per_m", p.lost_radius_per_m, p.lost_radius_per_m);
   pnh.param("localization/max_search_radius", p.max_search_radius, p.max_search_radius);
-  pnh.param("localization/search_spacing", p.search_spacing, p.search_spacing);
-  pnh.param("localization/search_positions", p.search_positions, p.search_positions);
-  pnh.param("localization/search_yaw_step_deg", p.search_yaw_step_deg, p.search_yaw_step_deg);
-  pnh.param("localization/coarse_downsample", p.coarse.downsample, p.coarse.downsample);
-  pnh.param("localization/coarse_max_correspondence", p.coarse.max_correspondence, p.coarse.max_correspondence);
-  pnh.param("localization/coarse_inlier_distance", p.coarse.inlier_distance, p.coarse.inlier_distance);
-  pnh.param("localization/coarse_best", p.coarse_best, p.coarse_best);
+  pnh.param("localization/global_search", p.global_search, p.global_search);
+  pnh.param("localization/bbs_resolution", p.bbs.resolution, p.bbs.resolution);
+  pnh.param("localization/bbs_yaw_step_deg", p.bbs.yaw_step_deg, p.bbs.yaw_step_deg);
+  pnh.param("localization/bbs_max_range", p.bbs.max_range, p.bbs.max_range);
+  pnh.param("localization/bbs_position_radius", p.bbs.position_radius, p.bbs.position_radius);
+  pnh.param("localization/bbs_position_height", p.bbs.position_height, p.bbs.position_height);
+  pnh.param("localization/bbs_min_score", p.bbs.min_score, p.bbs.min_score);
+  pnh.param("localization/bbs_candidates", p.bbs.candidates, p.bbs.candidates);
+  pnh.param("localization/bbs_relative_score", p.bbs.relative_score, p.bbs.relative_score);
+  pnh.param("localization/bbs_max_points", p.bbs.max_points, p.bbs.max_points);
+  pnh.param("localization/max_free_space_conflict", p.max_free_space_conflict, p.max_free_space_conflict);
+  pnh.param("localization/well_trans", p.degeneracy.well_trans, p.degeneracy.well_trans);
+  pnh.param("localization/none_trans", p.degeneracy.none_trans, p.degeneracy.none_trans);
+  pnh.param("localization/well_rot", p.degeneracy.well_rot, p.degeneracy.well_rot);
+  pnh.param("localization/none_rot", p.degeneracy.none_rot, p.degeneracy.none_rot);
+  pnh.param("localization/huber_k", p.huber_k, p.huber_k);
+  pnh.param("localization/confirm_matches", p.confirm_matches, p.confirm_matches);
   pnh.param("localization/distinct_trans", p.distinct_trans, p.distinct_trans);
   pnh.param("localization/distinct_rot_deg", p.distinct_rot_deg, p.distinct_rot_deg);
   pnh.param("localization/ambiguous_margin", p.ambiguous_margin, p.ambiguous_margin);
   pnh.param("localization/confirm_trans", p.confirm_trans, p.confirm_trans);
   pnh.param("localization/confirm_rot_deg", p.confirm_rot_deg, p.confirm_rot_deg);
   pnh.param("localization/lost_after", p.lost_after, p.lost_after);
+  p.bbs.distinct_trans = p.distinct_trans;
+  p.bbs.distinct_rot_deg = p.distinct_rot_deg;
+  return p;
+}
+
+SmootherParams read_smoother_params(ros::NodeHandle &pnh) {
+  SmootherParams p;
+  pnh.param("localization/smooth", p.enable, p.enable);
+  pnh.param("localization/smooth_speed", p.speed, p.speed);
+  pnh.param("localization/smooth_rot_speed_deg", p.rot_speed_deg, p.rot_speed_deg);
+  pnh.param("localization/jump_trans", p.jump_trans, p.jump_trans);
+  pnh.param("localization/jump_rot_deg", p.jump_rot_deg, p.jump_rot_deg);
   return p;
 }
 
@@ -164,6 +190,9 @@ class Node {
         throw std::runtime_error("star_slam: cannot load map " + map_load_dir_ + ": " + (err.empty() ? "no keyframes" : err));
       map_ = map;
       loc_prm_ = read_loc_params(pnh, prm_);
+      smooth_prm_ = read_smoother_params(pnh);
+      smoother_ = CorrectionSmoother(smooth_prm_);
+      pub_jump_ = pnh.advertise<geometry_msgs::TransformStamped>("correction_jump", 10);
       backend_.reset();  // localization does not map
       initial_ = map_->keyframes.front().pose;
       std::vector<double> ip;
@@ -222,7 +251,9 @@ class Node {
       if (loc_) {
         loc_.reset();
         loc_.reset(new Localizer(loc_prm_, map_, initial_));
+        smoother_ = CorrectionSmoother(smooth_prm_);
         have_correction_ = false;
+        pending_correction_ = 0;
       } else {
         backend_.reset();  // joins the worker before the new one starts
         backend_.reset(new Backend(prm_));
@@ -289,19 +320,23 @@ class Node {
     recent_.push_back({last_wall_, W.translation().x(), W.translation().y(), W.translation().z()});
   }
 
-  void send_tf(const ros::Time &stamp, const std::string &parent, const std::string &child, const Pose &P) {
+  static void fill(const Pose &P, geometry_msgs::Transform *t) {
     const Eigen::Quaterniond q(P.linear());
+    t->translation.x = P.translation().x();
+    t->translation.y = P.translation().y();
+    t->translation.z = P.translation().z();
+    t->rotation.x = q.x();
+    t->rotation.y = q.y();
+    t->rotation.z = q.z();
+    t->rotation.w = q.w();
+  }
+
+  void send_tf(const ros::Time &stamp, const std::string &parent, const std::string &child, const Pose &P) {
     geometry_msgs::TransformStamped t;
     t.header.stamp = stamp;
     t.header.frame_id = parent;
     t.child_frame_id = child;
-    t.transform.translation.x = P.translation().x();
-    t.transform.translation.y = P.translation().y();
-    t.transform.translation.z = P.translation().z();
-    t.transform.rotation.x = q.x();
-    t.transform.rotation.y = q.y();
-    t.transform.rotation.z = q.z();
-    t.transform.rotation.w = q.w();
+    fill(P, &t.transform);
     br_.sendTransform(t);
   }
 
@@ -313,11 +348,23 @@ class Node {
     last_T_ = T;
     have_T_ = true;
     Pose C;
-    const bool localized = loc_->add_scan(stamp, T, cloud, &C);
+    const bool localized = loc_->add_scan(stamp, T, cloud, &C);  // C: the pose graph's
     if (publish_tf_) send_tf(odom->header.stamp, odom_frame_, body_, T);
     ++poses_;
     last_wall_ = ros::WallTime::now().toSec();
     if (!localized) return;
+    const CorrectionSmoother::Step step = smoother_.update(stamp, C, T);
+    C = step.correction;
+    pending_correction_ = step.pending;
+    if (step.jump) {
+      ++jumps_;
+      geometry_msgs::TransformStamped j;
+      j.header.stamp = odom->header.stamp;
+      j.header.frame_id = map_frame_;
+      j.child_frame_id = map_frame_ + "_before_jump";
+      fill(step.moved, &j.transform);
+      pub_jump_.publish(j);
+    }
     const Pose W = C * T;
     if (have_correction_)
       jump_ = std::max(jump_, ((C * T).translation() - (correction_ * T).translation()).norm());
@@ -472,6 +519,9 @@ class Node {
         << l.searches << "], \"lost\": " << l.lost << ", \"misses\": " << l.misses << ", \"last_match_age_s\": ";
       if (l.last_match_stamp < 0) s << "null"; else s << last_stamp_ - l.last_match_stamp;
       s << ", \"dist_since_match_m\": " << l.dist_since_match << ", \"last_correction_m\": " << l.last_correction
+        << ", \"pending_correction_m\": " << pending_correction_ << ", \"jumps\": " << jumps_
+        << ", \"constrained\": " << l.constrained << ", \"degenerate\": " << l.degenerate
+        << ", \"dist_since_full_match_m\": " << l.dist_since_full
         << ", \"backend_ms\": " << l.last_ms << ", \"max_jump_m\": " << jump_ << ", \"resets\": " << resets_ << "}";
     } else {
     const BackendStats b = backend_->stats();
@@ -491,6 +541,11 @@ class Node {
   BackendParams prm_;
   std::unique_ptr<Backend> backend_;
   LocalizerParams loc_prm_;
+  SmootherParams smooth_prm_;
+  CorrectionSmoother smoother_;
+  ros::Publisher pub_jump_;
+  double pending_correction_ = 0;
+  long jumps_ = 0;
   std::shared_ptr<const PriorMap> map_;
   std::unique_ptr<Localizer> loc_;
   std::string map_load_dir_, map_frame_, odom_frame_;

@@ -20,6 +20,9 @@ makes; PYTHON needs evo, colorama and tabulate) and stops if it disagrees with o
 Both sequences see the same board, so its place in the map (from the first pose of RUN) gives the
 true pose of this run's first and last pose in the map frame. Nothing is fitted to the run.
 
+`--wheel` compares the distance travelled in every 10 s with the robot's wheel odometry (from the
+bag as downloaded). A diagnostic, not a truth: it tells when a trajectory left the road in between.
+
 Nothing is written to the run directory.
 """
 from __future__ import annotations
@@ -88,8 +91,13 @@ def drift(traj, gt: np.ndarray, imu_T_camera: np.ndarray, up=None) -> dict:
     return out
 
 
+def as_printed(v: float) -> float:
+    """What is left of a number in the script's table: two decimals, then six significant digits."""
+    return float(f"{float(f'{v:.2f}'):g}")
+
+
 def run_official(python: str, script: Path, gt_file: Path, traj) -> tuple[float, float]:
-    """The unmodified script on one trajectory; it prints two decimals."""
+    """The unmodified script on one trajectory: its translation and rotation error, as printed."""
     t, p, q = traj
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "traj.tum"      # without our header line, which the script refuses
@@ -125,6 +133,32 @@ def in_map(traj, seq: str, map_traj, map_seq: str, boards: dict, imu_T_camera: n
     return difference(true, pose(traj[1][i], traj[2][i]))
 
 
+def wheel_speed(bag: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Stamps and forward speed of the wheel odometry in the downloaded bag."""
+    from rosbags.highlevel import AnyReader
+
+    with AnyReader([bag]) as r:
+        con = [c for c in r.connections if c.topic == "/odom"]
+        rows = [(m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec, m.twist.twist.linear.x)
+                for m in (r.deserialize(raw, c.msgtype) for c, _, raw in r.messages(con))]
+    return tuple(np.array(sorted(rows)).T)
+
+
+def against_wheels(traj, wheel, window: float = 10.0, limit: float = 1.0) -> dict:
+    """Length of the path minus that of the wheels in windows of `window` seconds: the largest
+    difference, and the start of the first window where it exceeds `limit` metres (or None)."""
+    t, p, _ = traj
+    path = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+    tw, v = wheel
+    wheels = np.concatenate([[0], np.cumsum(np.abs(v[1:] + v[:-1]) / 2 * np.diff(tw))])
+    at = np.arange(t[0], t[-1] - window, 1.0)
+    d = (np.interp(at + window, t, path) - np.interp(at, t, path)) - (np.interp(at + window, tw, wheels) - np.interp(at, tw, wheels))
+    over = np.flatnonzero(np.abs(d) > limit)
+    worst = int(np.argmax(np.abs(d)))
+    return {"worst": float(d[worst]), "worst_at": float(at[worst]), "first_over": float(at[over[0]]) if len(over) else None,
+            "wheels_m": float(np.interp(t[-1], tw, wheels) - np.interp(t[0], tw, wheels))}
+
+
 def _run_dir(name: str) -> Path:
     return Path(name) if Path(name).is_dir() else runs_root() / name
 
@@ -136,6 +170,7 @@ def main(argv=None):
     ap.add_argument("--official-python", metavar="PYTHON", help="also run the dataset's script with this interpreter")
     ap.add_argument("--map-run", help="the star run whose map these runs were localized in")
     ap.add_argument("--map-seq", choices=m3dgr.sequences(), help="its sequence")
+    ap.add_argument("--wheel", action="store_true", help="also compare with the wheel odometry")
     args = ap.parse_args(argv)
     if bool(args.map_run) != bool(args.map_seq):
         ap.error("--map-run and --map-seq go together")
@@ -146,6 +181,7 @@ def main(argv=None):
     perfect = official_numbers(first_T_last(gt, X), gt)
     print(f"{args.seq}: a perfect trajectory gets {perfect[0]:.2f} m, {perfect[1]:.2f} from the official script")
     map_traj = read_tum(_run_dir(args.map_run) / "traj_final.tum") if args.map_run else None
+    wheel = wheel_speed(m3dgr.raw_bag(args.seq)) if args.wheel else None
     for name in args.run:
         run = _run_dir(name)
         print(f"## {run.name}")
@@ -161,12 +197,17 @@ def main(argv=None):
                       f"official {d['official'][0]:.2f} m, {d['official'][1]:.2f}; {span}")
                 if args.official_python:
                     o = run_official(args.official_python, m3dgr.repo() / "ArUco_evaluate.py", m3dgr.gt_path(args.seq), traj)
-                    ok = all(abs(a - b) <= 0.005 + 1e-4 for a, b in zip(o, d["official"]))   # it prints 2 decimals
-                    print(f"    official script: {o[0]:.2f} m, {o[1]:.2f}  {'OK' if ok else 'DISAGREES'}")
+                    ok = all(a == as_printed(b) for a, b in zip(o, d["official"]))
+                    print(f"    official script: {o[0]:g} m, {o[1]:g}  {'OK' if ok else 'DISAGREES'}")
                     if not ok:
                         sys.exit(1)
             else:
                 print(f"{f.name}: no drift: no pose while the robot stands at the {'start' if not ends[0] else 'end'}; {span}")
+            if wheel is not None:
+                w = against_wheels(traj, wheel)
+                first = "never" if w["first_over"] is None else f"first at {w['first_over'] - info['first_scan']:.0f} s"
+                print(f"    wheels: {w['wheels_m']:.1f} m; largest difference in 10 s {w['worst']:+.2f} m "
+                      f"at {w['worst_at'] - info['first_scan']:.0f} s; more than 1 m: {first}")
             if map_traj is not None and f.name != "traj_fast_lio.tum":   # that one is in its own frame
                 boards = board_poses()
                 for end, ok in ((False, ends[0]), (True, ends[1])):

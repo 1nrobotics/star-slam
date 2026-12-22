@@ -97,6 +97,7 @@ def test_official_script_is_parsed(tmp_path):
     script.write_text("import sys\nassert all(len(l.split()) == 8 for l in open(sys.argv[2]))\n"
                       "print('| 1 | ' + sys.argv[2] + ' | 0.25 | 0.31 | 0.28 | 100.00% |')\n")
     assert ends.run_official(sys.executable, script, tmp_path / "gt.txt", trajectory(np.eye(4))) == (0.25, 0.31)
+    assert ends.as_printed(0.2549) == 0.25 and ends.as_printed(10071.809) == 10071.8
 
 
 def test_pose_in_the_map_of_the_other_sequence():
@@ -118,3 +119,12 @@ def test_board_poses_agree_with_the_published_truth():
          [0.457776724, -0.0092148731, 0.889019436]]).as_quat())
     e = ends.difference(gt, b["last"] @ np.linalg.inv(b["first"]))
     assert e["trans"] < 0.004 and e["rot_deg"] < 0.25
+
+
+def test_against_wheels():
+    t = np.arange(0, 60, 0.1)
+    v = np.where(t < 30, 1.0, 0.5)                     # the trajectory slows down, the wheels do not
+    p = np.c_[np.cumsum(v) * 0.1, 0 * t, 0 * t]
+    w = ends.against_wheels((t, p, None), (np.arange(0, 61, 0.05), np.full(1220, 1.0)))
+    assert w["worst"] == pytest.approx(-5, abs=0.1) and 21 <= w["first_over"] <= 24
+    assert ends.against_wheels((t, p, None), (t, v))["first_over"] is None

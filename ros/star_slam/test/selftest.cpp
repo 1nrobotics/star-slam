@@ -359,7 +359,8 @@ static void test_localizer() {
   auto other = std::make_shared<PriorMap>(*map);
   for (MapKeyframe &k : other->keyframes) {
     Cloud::Ptr c(new Cloud);
-    for (const auto &q : room_scan(k.pose, 20000, 0.01)->points) {
+    const Cloud::Ptr scan = room_scan(k.pose, 20000, 0.01);  // named: a temporary would die before the loop
+    for (const auto &q : scan->points) {
       const Eigen::Vector3d w = k.pose * q.getVector3fMap().cast<double>();
       const Eigen::Vector3d s = k.pose.inverse() * Eigen::Vector3d(1.6 * w.x(), 0.6 * w.y(), w.z());
       c->push_back(pcl::PointXYZ(s.x(), s.y(), s.z()));

@@ -1,5 +1,5 @@
 // How small may an eigenvalue of `observability` be before the match stops holding that direction?
-// (docs/map_localization.md, section 10.5.) For keyframes of a finished localization run: match from
+// (docs/map_localization.md, section 10.6.) For keyframes of a finished localization run: match from
 // the run's final pose, push that result along its weakest translation direction (and, separately,
 // about its weakest rotation axis), match again, and print how much of the push is left.
 //

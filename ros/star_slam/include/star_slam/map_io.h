@@ -45,6 +45,10 @@ struct Gravity {
   // (IMU_Processing.hpp, IMU_init): its initial gravity expressed in the map frame.
   Eigen::Vector3d down_init = Eigen::Vector3d::Zero();
   long init_samples = 0;
+
+  // The better one while a run is going on: a start in motion makes `down_init` wrong by several
+  // degrees (5-8 deg on construction_seq2 from 300 s, where the mean is within 2 deg after 1 s).
+  const Eigen::Vector3d &best() const { return samples >= init_samples ? down : down_init; }
 };
 
 struct PriorMap {

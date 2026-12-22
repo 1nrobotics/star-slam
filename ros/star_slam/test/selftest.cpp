@@ -338,6 +338,18 @@ static void test_gravity() {
   CHECK(a < 0.01 && a0 < 0.01 && std::fabs(g.mean_norm - 9.81) < 1e-3,
         "gravity in a tilted odom frame: %.4f deg (mean of %ld samples), %.4f deg (first %ld)", a, g.samples, a0,
         g.init_samples);
+
+  // Started while walking: the first samples carry the step's acceleration.
+  GravityEstimator walk;
+  for (int i = 0; i <= 2000; i++) {
+    const double t = 0.005 * i;
+    if (i % 20 == 0) walk.add_pose(t, Eigen::Quaterniond::Identity());
+    walk.add_imu(t, Eigen::Vector3d(4 * std::cos(2 * M_PI * t), 0, 9.81));
+  }
+  const Eigen::Vector3d down = -Eigen::Vector3d::UnitZ();
+  const double w = std::acos(std::min(1.0, walk.result().best().dot(down))) * 180 / M_PI;
+  const double w0 = std::acos(std::min(1.0, walk.result().down_init.dot(down))) * 180 / M_PI;
+  CHECK(w < 0.1 && w0 > 5, "gravity of a start in motion: %.3f deg (first samples only: %.1f deg)", w, w0);
 }
 
 // Two parallel walls, floor and ceiling, open at both ends: nothing holds the pose along x. With

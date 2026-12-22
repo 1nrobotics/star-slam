@@ -44,10 +44,13 @@ target_link_libraries(star_slam_interface ${catkin_LIBRARIES})
 add_executable(star_slam_selftest test/selftest.cpp)
 target_link_libraries(star_slam_selftest star_slam_backend)
 
-# Offline trials of the localizer on recorded runs (docs/map_localization.md, section 10.5).
+# Offline trials of the localizer on recorded runs (docs/map_localization.md, section 10.6).
 add_executable(star_slam_loc_eval test/loc_eval.cpp)
 target_link_libraries(star_slam_loc_eval star_slam_backend)
+add_executable(star_slam_degeneracy_eval test/degeneracy_eval.cpp)
+target_link_libraries(star_slam_degeneracy_eval star_slam_backend)
 
 install(TARGETS star_slam_node star_slam_interface star_slam_selftest star_slam_loc_eval
+        star_slam_degeneracy_eval
         RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(DIRECTORY launch DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})

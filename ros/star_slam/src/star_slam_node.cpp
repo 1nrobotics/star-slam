@@ -343,8 +343,7 @@ class Node {
   void onScanLoc(const nav_msgs::OdometryConstPtr &odom, const pcl::PointCloud<pcl::PointXYZI> &scan,
                  const Cloud::Ptr &cloud, const Pose &T, double stamp) {
     gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
-    // FAST-LIO2's way (the first IMU messages): the gravity its odom frame was set up with.
-    loc_->set_odom_gravity(gravity_.result().down_init);
+    loc_->set_odom_gravity(gravity_.result().best());
     last_T_ = T;
     have_T_ = true;
     Pose C;

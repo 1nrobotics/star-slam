@@ -185,3 +185,12 @@
   - 两条验收序列没有用 `star` 模式做 1 倍速完整运行
   - 后端内存没有上限，长时间运行没有测；真机没有
   - 见 [star_slam_node.md](star_slam_node.md) 第 4 节末尾
+
+## 2026-12-22
+
+- 「推送开 PR，然后检查远端可以合并的 PR」，答复「1」（从下往上逐个合）：开了 #8（`feature/star-slam-node`）；#2–#8 按栈的顺序逐个把目标改成 `main` 后用 merge commit 合并，7 次都没有冲突。合并后 `main`（`d754023`）和 `feature/star-slam-node` 的内容相同。远端的功能分支没有删。这些 PR 都没有 CI 和评审
+- 「做存地图和地图上的重定位；做之前设计方案，先对比 GLIM 和 lightning-lm 怎么做」
+  - 读了 GLIM（`1a197c9`，MIT）、glim_ros1/ros2、glim_ext、gtsam_points 和 lightning-lm（`89d6347`，无许可证）的源码，仓库外克隆，没有编译和运行
+  - 看到的：GLIM 能存整图、离线合并会话，没有在已有地图上定位的功能；lightning-lm 有定位模式（关键帧配 NDT、地图固定、5 帧滑窗位姿图），但在线初值写死为单位阵、不做搜索，初始化以后匹配一律判成功，没有自动重定位
+  - 方案写在 [map_localization.md](map_localization.md)：存关键帧地图目录；定位时 FAST-LIO2 不动，后端拿关键帧配固定地图（推荐的 L1）；初值 + 附近搜索；跟丢的状态机；用对齐 M 评测
+  - 确认：L1；有初值 + 附近搜索；定位模式用 `map → odom → imu`，`/star_slam/odometry` 在地图系、定位上才发；lightning-lm 不跑；认错门槛 0.5 m（map_localization.md 第 6 节）

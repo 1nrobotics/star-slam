@@ -1,0 +1,11 @@
+# Written by datasets/m3dgr/board_poses.py: pose of the marker board in the colour camera's optical
+# frame, p_camera = R(q) p_board + t, in the first and the last image of each sequence.
+marker_side_m: 0.04   # not published, see README.md section 5
+marker_gap_over_side: 0.2693   # fitted to the four images
+poses:
+  Corridor01:
+    first: {stamp: 1737471526.091339, markers: 12, reprojection_px: 0.21, t: [0.094387, 0.112655, 0.556860], q_xyzw: [-0.0016529, 0.0207645, 0.9994968, 0.0239217]}
+    last: {stamp: 1737471929.943428, markers: 12, reprojection_px: 0.31, t: [0.179776, 0.110533, 0.537507], q_xyzw: [0.0785223, 0.0239275, 0.9963126, 0.0249575]}
+  Corridor02:
+    first: {stamp: 1737472022.199516, markers: 12, reprojection_px: 0.29, t: [0.179686, 0.110259, 0.537181], q_xyzw: [0.0800409, 0.0233400, 0.9962067, 0.0249194]}
+    last: {stamp: 1737472315.556733, markers: 12, reprojection_px: 0.42, t: [0.096276, 0.112143, 0.471234], q_xyzw: [-0.1563516, 0.0216977, 0.9872322, 0.0213522]}

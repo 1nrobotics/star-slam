@@ -14,7 +14,7 @@ from . import rosbag1
 SEGMENT = 64 << 20  # bytes per range request
 
 
-def http_range(url: str, start: int, end: int, retries: int = 5) -> bytes:
+def http_range(url: str, start: int, end: int, retries: int = 5, headers: dict | None = None) -> bytes:
     """Fetch bytes [start, end) of `url` (http(s) or file://)."""
     if url.startswith("file://"):
         with open(url[len("file://"):], "rb") as f:
@@ -22,7 +22,7 @@ def http_range(url: str, start: int, end: int, retries: int = 5) -> bytes:
             return f.read(end - start)
     for attempt in range(retries):
         try:
-            req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end - 1}"})
+            req = urllib.request.Request(url, headers={**(headers or {}), "Range": f"bytes={start}-{end - 1}"})
             with urllib.request.urlopen(req, timeout=120) as r:
                 if r.status != 206:
                     raise IOError(f"server ignored Range request (HTTP {r.status})")
@@ -38,7 +38,8 @@ def http_range(url: str, start: int, end: int, retries: int = 5) -> bytes:
 
 
 def copy_ranges(url: str, out: Path, size: int, plan: list[tuple[int, int, int]],
-                prefix: bytes = b"", suffix: bytes = b"", workers: int = 8) -> None:
+                prefix: bytes = b"", suffix: bytes = b"", workers: int = 8,
+                headers: dict | None = None) -> None:
     """Assemble `out` (total `size` bytes) from remote ranges.
 
     `plan` items are (src_start, src_end, dst_offset). `prefix` is written at 0 and
@@ -63,7 +64,7 @@ def copy_ranges(url: str, out: Path, size: int, plan: list[tuple[int, int, int]]
     session, t0 = 0, time.time()
 
     with open(part, "r+b") as f, ThreadPoolExecutor(workers) as pool:
-        futs = {pool.submit(http_range, url, s, e): (s, e, d) for s, e, d in todo}
+        futs = {pool.submit(http_range, url, s, e, headers=headers): (s, e, d) for s, e, d in todo}
         for fut in as_completed(futs):
             s, e, d = futs[fut]
             data = fut.result()
@@ -92,8 +93,8 @@ def sha256sum(path: Path) -> str:
     return h.hexdigest()
 
 
-def fetch_full(url: str, out: Path, size: int, sha256: str | None = None) -> None:
-    copy_ranges(url, out, size, [(0, size, 0)])
+def fetch_full(url: str, out: Path, size: int, sha256: str | None = None, headers: dict | None = None) -> None:
+    copy_ranges(url, out, size, [(0, size, 0)], headers=headers)
     if sha256:
         got = sha256sum(out)
         if got != sha256:

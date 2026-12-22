@@ -19,12 +19,18 @@ def cmd_build(args):
 
 
 def cmd_fetch(args):
-    from .datasets import rtk_slam, tudorun
+    from .datasets import m3dgr, rtk_slam, tudorun
 
     if args.dataset == "tudorun":
         for seq in tudorun.sequences() if args.seq == ["all"] else (args.seq or []):
             tudorun.fetch_sequence(seq)
             tudorun.convert_sequence(seq)
+        return
+    if args.dataset == "m3dgr":
+        m3dgr.fetch_repo()
+        for seq in m3dgr.sequences() if args.seq == ["all"] else (args.seq or []):
+            m3dgr.fetch_sequence(seq)
+            m3dgr.convert_sequence(seq)
         return
     rtk_slam.fetch_eval_repo()
     if args.clip:
@@ -237,7 +243,7 @@ def main(argv=None):
     b.set_defaults(func=cmd_build)
 
     f = sub.add_parser("fetch", help="download dataset files into $STAR_DATA_ROOT")
-    f.add_argument("dataset", choices=["rtk_slam", "tudorun"])
+    f.add_argument("dataset", choices=["rtk_slam", "tudorun", "m3dgr"])
     f.add_argument("--seq", nargs="+", help="sequence names, or 'all'")
     f.add_argument("--clip", help="named excerpt from the manifest (e.g. smoke)")
     f.add_argument("--full", action="store_true", help="whole bag incl. camera (default: slim)")

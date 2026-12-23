@@ -149,6 +149,7 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/bbs_relative_score", p.bbs.relative_score, p.bbs.relative_score);
   pnh.param("localization/bbs_max_points", p.bbs.max_points, p.bbs.max_points);
   pnh.param("localization/max_free_space_conflict", p.max_free_space_conflict, p.max_free_space_conflict);
+  pnh.param("localization/search_min_trans", p.search_min_trans, p.search_min_trans);
   pnh.param("localization/well_trans", p.degeneracy.well_trans, p.degeneracy.well_trans);
   pnh.param("localization/none_trans", p.degeneracy.none_trans, p.degeneracy.none_trans);
   pnh.param("localization/well_rot", p.degeneracy.well_rot, p.degeneracy.well_rot);

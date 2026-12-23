@@ -81,7 +81,9 @@ star_slam:
         lost_radius_per_m: 0.1     # [star] lost: radius grows by 10 % of the path since the last match (chosen
                                    #        well above FAST-LIO2's drift on the acceptance sequences) ...
         max_search_radius: 30.0    # [star] m ... up to this
-        global_search: true        # [star] nothing found there: the whole map. 0 wrong of 157 cold starts (section 10.6)
+        global_search: true        # [star] nothing found there: the whole map (after a loss by lost_sigma only once
+                                   #        the radius has reached max_search_radius, and only places that agree with
+                                   #        the prediction within its covariance). 0 wrong of 157 cold starts (section 10.6)
         bbs_resolution: 0.5        # [star] m; the registration brings back 1 m correspondences (loop: above)
         bbs_yaw_step_deg: 2.0      # [star] 0.9 m at bbs_max_range
         bbs_max_range: 25.0        # [star] m; scan points further away are not used in the search
@@ -93,6 +95,9 @@ star_slam:
         bbs_candidates: 5          # [star] refined at most
         max_free_space_conflict: 0.25  # [star] directions in which the scan sees through a map surface; search and
                                    #        confirmation only. Right ones: <= 0.21 (section 10.6)
+        search_min_trans: 0.025    # [star] search and confirmation: every translation direction held at least half as
+                                   #        well as well_trans asks. Right ones: >= 0.036; in M3DGR Corridor02 another
+                                   #        corridor 60 m away passed everything else with 0.006-0.012 (degeneracy_plan.md)
         distinct_trans: 1.0        # [star] m    two refined candidates further apart than this ...
         distinct_rot_deg: 10.0     # [star] deg  ... (or turned more) whose inlier ratios are closer than
         ambiguous_margin: 0.05     # [star]      this: ambiguous, neither is taken

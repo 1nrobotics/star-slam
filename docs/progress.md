@@ -226,3 +226,12 @@
   - Corridor02 的失败要不要处理、怎么处理（[results/m3dgr.md](results/m3dgr.md) 第 5 节）：退化太久不再算 `localized`、回环也做退化判断、接入轮速
   - Corridor01 的 bag 和官方 sha256 不一致，真值和我们从图像解的差约 1°，原因不知道
   - 为什么 Corridor01 不打滑、`slam` 在 Corridor01 上为什么没有加上闭环，都没有查；重复楼层的数据还没有
+
+## 2026-12-23
+
+- 「推送走廊分支，开 PR，继续改进走廊的表现」：开了 #10（目标是 `feature/map-localization`，叠在 #9 上）。结果在 [results/m3dgr.md](results/m3dgr.md) 第 5 节
+  - 回环检测加了退化判断：6 个方向没有都约束住的闭环不用。construction_seq2、stadtgarten_seq2、Corridor01 的最终轨迹和改之前逐字节相同，smoke 0.051 m，交叉验证 OK。还没有在完整运行里真正拦下过一个闭环，证据是重算和合成走廊
+  - 打滑的原因：转弯以后 IMU 预测的前向加速度偏了 0.2–0.3 m/s²，不是激光拉错。原来怀疑的重力初始化排除了
+  - 打滑没有解决。诊断里只有 `point_filter_num: 1` 有帮助：5 个起点都不发散，首尾误差 0.4–2.2 m（默认配置多数是 60 m 或十公里级）。默认配置没有改
+  - 撤回「退化太久不再算 `localized`」和「轮速在 FAST-LIO2 之外融合」两条建议
+- 没解决 / 要问的（方案在 [degeneracy_plan.md](degeneracy_plan.md)）：机器人有没有轮式里程计；能不能给 FAST-LIO2 打补丁；`point_filter_num` 要不要改成 1

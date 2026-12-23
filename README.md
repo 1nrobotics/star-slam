@@ -53,7 +53,7 @@ RTK-SLAM 数据集上的结果（检查点上的 3D 均方根误差 [m]；括号
 
 机器人上的 Mid-360（公开数据集 TudoRun：Unitree Go2 四足机器人，动捕真值，8 条室内序列，10 Hz 扫描，每条 1 次运行）：和动捕轨迹比的位置 RMSE，`slam` 最终轨迹 0.005–0.009 m、实时 0.008–0.030 m，8 条都是一次初始化成功；`lio` 在 7 条上是 0.019–0.031 m，在 TudoRun08 上失败（1.04 m，重复 1 次相同；这条录像里 IMU 有 0.2 s 左右的空档）。口径和上表不同（没有官方脚本），两边的数字不能直接比。见 [docs/results/tudorun.md](docs/results/tudorun.md)。
 
-**长走廊里目前不可靠**（公开数据集 M3DGR，轮式机器人，2 条走廊序列，只有首尾真值）：Corridor01 首尾误差 `lio` 0.11 m、`star` 0.04 m、`slam` 1.25 m；Corridor02 三种模式都失败：FAST-LIO2 沿走廊打滑（`lio` 和 `star` 5 次运行里 4 次发散、1 次偏 59 m），`slam` 反复重置。带地图定位时 `star` 也会跟着走偏，而且偏到约 69 m 才报 `lost`。见 [docs/results/m3dgr.md](docs/results/m3dgr.md)。
+**长走廊里目前不可靠**（公开数据集 M3DGR，轮式机器人，2 条走廊序列，只有首尾真值）：Corridor01 首尾误差 `lio` 0.11 m、`star` 0.04 m、`slam` 1.25 m；Corridor02 三种模式都失败：FAST-LIO2 沿走廊打滑（`lio` 和 `star` 5 次运行里 4 次发散、1 次偏 59 m），`slam` 反复重置。带地图定位时 `star` 也会跟着走偏，约 3 m 时报 `lost`（没有打滑的长走廊里也会报），走出走廊以后不一定找得回来。见 [docs/results/m3dgr.md](docs/results/m3dgr.md)。
 
 `star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。两条验收序列上是 0.043–0.047 和 0.228–0.235 m（2 次；FAST-LIO2 0.044–0.046 和 0.218–0.219 m），没有超过 FAST-LIO2，目前是实验性的。
 

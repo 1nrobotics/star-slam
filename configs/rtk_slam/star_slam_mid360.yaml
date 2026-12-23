@@ -83,7 +83,7 @@ star_slam:
         max_search_radius: 30.0    # [star] m ... up to this
         global_search: true        # [star] nothing found there: the whole map (after a loss by lost_sigma only once
                                    #        the radius has reached max_search_radius, and only places that agree with
-                                   #        the prediction within its covariance). 0 wrong of 157 cold starts (section 10.6)
+                                   #        the prediction within its covariance, per direction)
         bbs_resolution: 0.5        # [star] m; the registration brings back 1 m correspondences (loop: above)
         bbs_yaw_step_deg: 2.0      # [star] 0.9 m at bbs_max_range
         bbs_max_range: 25.0        # [star] m; scan points further away are not used in the search

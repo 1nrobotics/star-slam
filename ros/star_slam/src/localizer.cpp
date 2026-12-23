@@ -212,10 +212,13 @@ bool Localizer::agrees(const Gate &gate, const Pose &found) const {
   const double sigma_rot = LocCovariance::largest(gate.cov.topLeftCorner<3, 3>(), nullptr);
   const double turn = Eigen::AngleAxisd(gate.predicted.linear().transpose() * found.linear()).angle();
   if (turn > prm_.distinct_rot_deg * M_PI / 180 + 3 * sigma_rot) return false;
-  if (LocCovariance::largest(C, nullptr) >= prm_.growth.max_sigma) return true;
-  const Eigen::Vector3d d = found.translation() - gate.predicted.translation();
-  const double s = prm_.distinct_trans / 3;
-  return d.dot((C + s * s * Eigen::Matrix3d::Identity()).ldlt().solve(d)) <= 9;
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(C);
+  const Eigen::Vector3d d = es.eigenvectors().transpose() * (found.translation() - gate.predicted.translation());
+  for (int i = 0; i < 3; i++) {
+    const double s = std::sqrt(std::max(0.0, es.eigenvalues()[i]));
+    if (s < prm_.growth.max_sigma && std::fabs(d[i]) > prm_.distinct_trans + 3 * s) return false;
+  }
+  return true;
 }
 
 bool Localizer::search(int k, const Cloud::Ptr &src, const Pose &center, double radius, bool whole_map,

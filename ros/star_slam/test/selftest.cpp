@@ -588,16 +588,26 @@ static void test_loc_covariance() {
         "9 s: lost after %.1f s, found again with the end in view, error %.3f m", lost_at, err);
   // The same corridor once more 5 m beside this one, turned by 180 deg: the scan fits both, only the
   // prediction tells them apart.
-  const Pose beside = pose(34, 8, 0, 180);
-  for (int i = 0; i < 12; i++) {
-    MapKeyframe k = map->keyframes[i];
-    k.id = 12 + i;
-    k.pose = beside * k.pose;
-    map->keyframes.push_back(k);
-  }
+  auto beside = [&](const Pose &T) {
+    map->keyframes.resize(12);
+    for (int i = 0; i < 12; i++) {
+      MapKeyframe k = map->keyframes[i];
+      k.id = 12 + i;
+      k.pose = T * k.pose;
+      map->keyframes.push_back(k);
+    }
+  };
+  beside(pose(34, 8, 0, 180));
   drive(9, &st, &peak, &err, &lost_at);
   CHECK(st.lost == 1 && st.state == LocState::localized && err < 0.06,
         "9 s, with the same corridor turned round beside it: found again in the right one, error %.3f m", err);
+  // Not turned: they differ only across the corridor, which stays known when the sigma along it says
+  // nothing any more.
+  beside(pose(0, 5, 0, 0));
+  prm.growth.max_sigma = 1;
+  drive(9, &st, &peak, &err, &lost_at);
+  CHECK(st.lost == 1 && st.state == LocState::localized && err < 0.06 && peak > 1,
+        "9 s, with a parallel one beside it: found again in the right one, error %.3f m", err);
 }
 
 static void test_localizer() {

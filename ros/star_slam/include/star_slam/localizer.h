@@ -177,8 +177,8 @@ class Localizer {
   // for its kind.
   MatchLog match(int k, char kind, const Cloud::Ptr &src, const Pose &predicted) const;
   // What a search may find when lost because of `lost_sigma`: until then the matches agreed, so the
-  // place found differs from the predicted pose by at most distinct_* plus 3 sigma. The position
-  // counts until its sigma has reached the end of its growth; the heading always.
+  // place found differs from the predicted pose by at most distinct_* plus 3 sigma, per direction. No
+  // limit along a direction whose sigma has reached the end of its growth.
   struct Gate {
     bool on = false;
     Pose predicted = Pose::Identity();

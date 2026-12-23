@@ -11,6 +11,7 @@
 #include "star_slam/local_ba.h"
 #include "star_slam/bbs.h"
 #include "star_slam/correction_smoother.h"
+#include "star_slam/loc_covariance.h"
 #include "star_slam/localizer.h"
 #include "star_slam/match_check.h"
 #include "star_slam/loop_closer.h"
@@ -519,6 +520,74 @@ static void test_bbs() {
         "branch and bound: whole map %.3f, best of 96 small searches %.3f, around the best one %.3f", whole[0].score, other, same);
 }
 
+// The covariance of a localized pose, and `lost` when a direction is not held for too long.
+static void test_loc_covariance() {
+  const Pose P = pose(10, 1.5, 1.2, 25), Q = pose(11, 1.4, 1.2, 0);
+  const Observability cor =
+      observability(corridor_scan(P, 30000, 0.01, false), corridor_scan(Q, 30000, 0.01, false), Q.inverse() * P, 0.2, 0.2);
+  const Observability room = observability(room_scan(pose(3, 3, 1.2, 20), 30000, 0.01), room_scan(pose(4, 3.5, 1.3, 35), 30000, 0.01),
+                                           pose(4, 3.5, 1.3, 35).inverse() * pose(3, 3, 1.2, 20), 0.2, 0.2);
+  const DegeneracyParams dp;
+  const Eigen::Matrix<double, 6, 1> none = Eigen::Matrix<double, 6, 1>::Zero();
+  LocCovariance c;
+  Eigen::Vector3d dir;
+  auto sigma = [&](double t) { return LocCovariance::largest(c.at(t, 0).bottomRightCorner<3, 3>(), &dir); };
+  c.match(0, 0, P.linear(), room, dp, 0.003, 0.03, none);
+  const double still = sigma(100);
+  c.match(100, 0, P.linear(), cor, dp, 0.003, 0.03, none);
+  c.match(102, 0, P.linear(), cor, dp, 0.003, 0.03, none);  // a second match that does not hold it changes nothing
+  const double s0 = sigma(100), s4 = sigma(104);
+  const double along = std::fabs(dir.x());
+  const double across = std::sqrt(c.at(104, 0)(4, 4));
+  c.match(104, 0, P.linear(), room, dp, 0.003, 0.03, none);
+  const double after = sigma(104);
+  CHECK(still < 0.05 && s0 < 0.2 && std::fabs(s4 - std::hypot(0.4, 0.03)) < 0.01 && along > 0.99 && across < 0.1 && after < 0.05,
+        "sigma: %.3f m at rest after a full match, along a corridor %.3f m after 4 s (across %.3f), %.3f m once held again",
+        still, s4, across, after);
+
+  // A corridor whose end is seen only from x < 8 m. FAST-LIO2 loses 20 % of the way beyond.
+  auto map = std::make_shared<PriorMap>();
+  for (int i = 0; i < 12; i++) {
+    MapKeyframe k;
+    k.id = i;
+    k.pose = pose(2 + 2 * i, 1.5, 1.2, 0);
+    k.cloud = corridor_scan(k.pose, 20000, 0.01, true);
+    map->keyframes.push_back(k);
+  }
+  LocalizerParams prm;
+  prm.scans_per_keyframe = 2;
+  // Drives 1 m/s for 4 s with the end in view, `blind` seconds without, then 2 s with it again.
+  auto drive = [&](double blind, LocStats *st, double *peak, double *err, double *lost_at) {
+    Localizer loc(prm, map, pose(4, 1.5, 1.2, 0));
+    Pose est;
+    double x = 4, ox = 0;
+    *peak = 0;
+    *lost_at = -1;
+    for (int i = 0; i < (int)std::lround(10 * (6 + blind)); i++) {
+      const double t = 0.1 * i;
+      const bool end = t < 4 || t >= 4 + blind;
+      const Pose T = pose(x, 1.5, 1.2, 0), O = pose(ox, 0, 0, 0);
+      loc.add_scan(t, O, corridor_scan(T, 6000, 0.01, end), &est);
+      loc.wait_idle();
+      *st = loc.stats();
+      *peak = std::max(*peak, st->sigma_trans);
+      if (st->state == LocState::lost && *lost_at < 0) *lost_at = t - 4;
+      *err = ((est * O).translation() - T.translation()).norm();
+      x += 0.1;
+      ox += end ? 0.1 : 0.08;
+    }
+  };
+  LocStats st;
+  double peak, err, lost_at;
+  drive(3, &st, &peak, &err, &lost_at);
+  CHECK(st.state == LocState::localized && st.lost == 0 && st.degenerate > 5 && peak > 0.15 && peak < 0.5 && err < 0.06,
+        "3 s without the corridor's end: stays localized, sigma up to %.2f m, 0.6 m of slip corrected to %.3f m (%d degenerate matches)",
+        peak, err, st.degenerate);
+  drive(9, &st, &peak, &err, &lost_at);
+  CHECK(st.lost == 1 && st.lost_degenerate == 1 && lost_at > 3.5 && lost_at < 6 && st.state == LocState::localized && err < 0.06,
+        "9 s: lost after %.1f s, found again with the end in view, error %.3f m", lost_at, err);
+}
+
 static void test_localizer() {
   // A map of the room from 8 keyframes; a second run along another path in the same room, whose
   // odom frame is the map frame moved by 1.5 m and turned by 30 deg. The initial guess (first
@@ -610,6 +679,7 @@ int main() {
   test_smoother();
   test_bbs();
   test_localizer();
+  test_loc_covariance();
   printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);
   return failures ? 1 : 0;
 }

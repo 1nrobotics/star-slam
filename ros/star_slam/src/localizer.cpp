@@ -34,7 +34,7 @@ const char *to_string(LocState s) {
 
 Localizer::Localizer(const LocalizerParams &params, std::shared_ptr<const PriorMap> map, const Pose &initial)
     : prm_(params), map_(std::move(map)), initial_(initial), graph_(params.graph),
-      bbs_(*map_, params.bbs), group_cloud_(new Cloud) {
+      bbs_(*map_, params.bbs), group_cloud_(new Cloud), cov_(params.growth) {
   thread_ = std::thread(&Localizer::worker, this);
 }
 
@@ -47,7 +47,8 @@ Localizer::~Localizer() {
   if (thread_.joinable()) thread_.join();
 }
 
-bool Localizer::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud, Pose *map_T_odom) {
+bool Localizer::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud, Pose *map_T_odom,
+                         Eigen::Matrix<double, 6, 6> *cov) {
   std::lock_guard<std::mutex> lk(mu_);
   scans_.push_back({stamp, odom, -1});
   const Pose &ref = group_scans_.empty() ? odom : scans_[group_scans_.front()].odom;
@@ -57,6 +58,23 @@ bool Localizer::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &
   group_scans_.push_back(scans_.size() - 1);
   if ((int)group_scans_.size() >= prm_.scans_per_keyframe) close_group();
   *map_T_odom = map_T_odom_;
+  if (cov_.valid()) {
+    // Per scan, not per keyframe: a robot at rest and a slipping FAST-LIO2 make no keyframes.
+    const double path = kfs_.empty() ? 0 : kfs_.back().path + (odom.translation() - kfs_.back().odom.translation()).norm();
+    Eigen::Matrix<double, 6, 6> C = cov_.at(stamp, path);
+    if (stats_.state == LocState::localized &&
+        LocCovariance::largest(C.bottomRightCorner<3, 3>(), nullptr) > prm_.lost_sigma) {
+      stats_.state = LocState::lost;
+      stats_.lost++;
+      stats_.lost_degenerate++;
+      epoch_++;
+    }
+    C += cov_.offset_term();
+    stats_.sigma_trans = LocCovariance::largest(C.bottomRightCorner<3, 3>(), &stats_.sigma_dir);
+    stats_.sigma_rot = LocCovariance::largest(C.topLeftCorner<3, 3>(), nullptr);
+    sigmas_.push_back({stamp, stats_.sigma_trans, stats_.sigma_rot, stats_.sigma_dir});
+    if (cov) *cov = C;
+  }
   // The state this scan was published with (the worker changes it later than the keyframe's time
   // when a search takes long).
   if (states_.empty() || states_.back().second != stats_.state) states_.push_back({stamp, stats_.state});
@@ -276,7 +294,14 @@ void Localizer::add_to_graph(int k, const Pose &odom, const Pose *measured, cons
   } else {
     // Every keyframe after the first match joins the graph, matched or not.
     const Pose rel = normalized(kfs_[k - 1].odom.inverse() * odom);
-    graph_.add_keyframe(k, normalized(kfs_[k - 1].map * rel), rel);
+    const Pose predicted = normalized(kfs_[k - 1].map * rel);
+    // Along directions the match before does not hold, the odometry is as uncertain as the published
+    // covariance says: the next match that holds them may move this stretch.
+    Eigen::Matrix<double, 6, 6> C, A = Eigen::Matrix<double, 6, 6>::Zero();
+    const bool weak = cov_.free_growth(kfs_[k - 1].t, kfs_[k - 1].path, kfs_[k].t, kfs_[k].path, &C);
+    A.topLeftCorner<3, 3>() = A.bottomRightCorner<3, 3>() = predicted.linear().transpose();
+    if (weak) C = A * C * A.transpose();
+    graph_.add_keyframe(k, predicted, rel, weak ? &C : nullptr);
   }
   if (measured) {
     const bool steady = log.kind == 't' && k > 0 && full_stamp_ == kfs_[k - 1].t;
@@ -295,7 +320,8 @@ void Localizer::process(int k) {
   Cloud::Ptr src;
   Pose odom, center;
   LocState state;
-  int pending;
+  int pending, epoch, next_pending = 0;
+  Pose next_pending_T = Pose::Identity();
   bool skip;
   double radius = prm_.search_radius;
   {
@@ -306,6 +332,7 @@ void Localizer::process(int k) {
     const int drop = k - prm_.source_keyframes + 1;
     if (drop > 0) kfs_[drop - 1].cloud.reset();
     state = stats_.state;
+    epoch = epoch_;
     pending = pending_;
     pending_ = 0;
     if (state == LocState::localized)
@@ -317,7 +344,8 @@ void Localizer::process(int k) {
     else
       center = normalized((have_guess_ ? guess_ : Pose(initial_ * kfs_[0].odom.inverse())) * odom);
     if (state == LocState::lost)
-      radius = std::min(prm_.max_search_radius, prm_.search_radius + prm_.lost_radius_per_m * stats_.dist_since_match);
+      radius = std::min(prm_.max_search_radius,
+                        prm_.search_radius + std::max(prm_.lost_radius_per_m * stats_.dist_since_match, 3 * stats_.sigma_trans));
     // A search takes seconds: run it on the newest keyframe only.
     skip = state != LocState::localized && !pending && !queue_.empty();
   }
@@ -336,9 +364,8 @@ void Localizer::process(int k) {
         have = true;
         next = LocState::localized;
       } else {
-        std::lock_guard<std::mutex> lk(mu_);
-        pending_ = pending + 1;
-        pending_T_ = normalized(map_->keyframes[log.anchor].pose * log.r.target_T_source * odom.inverse());
+        next_pending = pending + 1;
+        next_pending_T = normalized(map_->keyframes[log.anchor].pose * log.r.target_T_source * odom.inverse());
       }
     }
   } else if (!skip) {
@@ -347,14 +374,21 @@ void Localizer::process(int k) {
     Pose f;
     found = search(k, src, center, radius, &f, &log);
     if (found) {
-      std::lock_guard<std::mutex> lk(mu_);
-      pending_ = 1;
-      pending_T_ = normalized(f * odom.inverse());
+      next_pending = 1;
+      next_pending_T = normalized(f * odom.inverse());
     }
   }
   if (have) measured = normalized(map_->keyframes[log.anchor].pose * log.r.target_T_source);
 
   std::lock_guard<std::mutex> lk(mu_);
+  if (epoch_ != epoch) {  // lost or a new guess meanwhile: this match belongs to what was before
+    have = false;
+    next = state = stats_.state;
+    if (log.reject == kUsed) log.reject = kStale;
+  } else if (next_pending) {
+    pending_ = next_pending;
+    pending_T_ = next_pending_T;
+  }
   if (log.anchor >= 0 && log.kind != 's') stats_.tried++;
   if (searched) stats_.searches++;
   if (found) stats_.found++;
@@ -368,6 +402,12 @@ void Localizer::process(int k) {
   }
   if (have || graph_first_ >= 0) add_to_graph(k, odom, have ? &measured : nullptr, log);
   if (have) {
+    const Eigen::Matrix3d &R = kfs_[k].map.linear();
+    const Eigen::AngleAxisd turn(measured.linear() * R.transpose());
+    Eigen::Matrix<double, 6, 1> offset;
+    offset << turn.angle() * turn.axis(), measured.translation() - kfs_[k].map.translation();
+    if (state != LocState::localized) cov_ = LocCovariance(prm_.growth);  // found again: nothing left of before
+    cov_.match(kfs_[k].t, kfs_[k].path, R, log.obs, prm_.degeneracy, prm_.match_sigma_rot, prm_.match_sigma_trans, offset);
     stats_.constrained = log.constrained;
     if (log.constrained == 6)
       full_stamp_ = kfs_[k].t;
@@ -397,6 +437,7 @@ void Localizer::set_guess(const Pose &map_T_odom) {
   guess_ = map_T_odom;
   have_guess_ = true;
   pending_ = 0;
+  epoch_++;
   stats_.state = LocState::searching;
 }
 
@@ -428,6 +469,10 @@ void Localizer::finish(const std::string &out_dir) {
   std::ofstream fs(out_dir + "/states.txt");
   fs << "# t state   (sensor time of the first scan added in that state)\n" << std::setprecision(15);
   for (const auto &x : states_) fs << x.first << ' ' << to_string(x.second) << '\n';
+  std::ofstream fg(out_dir + "/sigmas.txt");
+  fg << "# t sigma_position[m] sigma_rotation[rad] direction(3) of the first in the map: the largest ones of the "
+        "covariance returned with each scan\n" << std::setprecision(15);
+  for (const Sigma &s : sigmas_) fg << s.t << ' ' << s.trans << ' ' << s.rot << ' ' << s.dir.transpose() << '\n';
   std::ofstream fk(out_dir + "/keyframes.txt");
   fk << "# id t in_graph | odom pose | map pose (x y z qx qy qz qw; nan when not in the graph)\n"
      << std::setprecision(15);
@@ -445,7 +490,7 @@ void Localizer::finish(const std::string &out_dir) {
   std::ofstream fm(out_dir + "/matches.txt");
   fm << "# keyframe kind(0 tracking, 1 search: best refined candidate, 2 confirmation) anchor targets accepted converged inlier_ratio inlier_rmse correction_trans correction_rot_deg "
         "wall_ms | guess anchor_T_body | result anchor_T_body | reject(0 used, 1 registration, 2 free space, "
-        "3 degenerate, 4 edge of the search, 5 ambiguous, 6 confirmation limits) free_space_ratio free_space_cells "
+        "3 degenerate, 4 edge of the search, 5 ambiguous, 6 confirmation limits, 7 the state changed meanwhile) free_space_ratio free_space_cells "
         "constrained eig_trans(3) eig_rot(3) bbs_score visible_from bbs_ms bbs_nodes rival_ratio rival_trans rival_rot_deg\n" << std::setprecision(9);
   for (const MatchLog &l : log_) {
     fm << l.kf << ' ' << (l.kind == 't' ? 0 : l.kind == 's' ? 1 : 2) << ' ' << l.anchor << ' ' << l.targets << ' ' << (l.reject == kUsed) << ' ' << l.r.converged << ' '

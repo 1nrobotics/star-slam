@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "star_slam/bbs.h"
+#include "star_slam/loc_covariance.h"
 #include "star_slam/loop_closer.h"
 #include "star_slam/map_io.h"
 #include "star_slam/match_check.h"
@@ -65,7 +66,9 @@ struct LocalizerParams {
   int confirm_matches = 2;
   double confirm_trans = 0.3;        // [m]
   double confirm_rot_deg = 2.0;
-  int lost_after = 10;               // localized -> lost after this many keyframes without a match
+  int lost_after = 10;               // localized -> lost after this many keyframes without a match ...
+  GrowthParams growth;               // ... or when the position's largest sigma (loc_covariance.h)
+  double lost_sigma = 0.5;           // [m] passes this: degenerate for too long
 };
 
 enum class LocState { searching, localized, lost };
@@ -77,6 +80,7 @@ struct LocStats {
   int tried = 0, accepted = 0;
   int searches = 0, found = 0;       // searches run, and those that found a candidate
   int lost = 0;                      // times localized -> lost
+  int lost_degenerate = 0;           // ... of these, because of `lost_sigma`
   int misses = 0;                    // keyframes without a match since the last accepted one
   double last_match_stamp = -1;      // sensor time of the keyframe of the last accepted match
   double dist_since_match = 0;       // [m] FAST-LIO2 path since then (0 before the first one)
@@ -85,6 +89,9 @@ struct LocStats {
   int constrained = 0;               // directions (of 6) the last accepted match holds
   int degenerate = 0;                // accepted matches that held fewer than 6
   double dist_since_full = 0;        // [m] FAST-LIO2 path since the last match that held all 6
+  double sigma_trans = 0;            // [m] largest sigma of the position at the last scan (0 before
+  Eigen::Vector3d sigma_dir = Eigen::Vector3d::Zero();  // the first match) and its direction in the map
+  double sigma_rot = 0;              // [rad]
 };
 
 class Localizer {
@@ -103,8 +110,10 @@ class Localizer {
   // Blocks until every keyframe so far is processed (offline tools and tests).
   void wait_idle();
 
-  // One FAST-LIO2 scan. Returns true and map_T_odom when localized.
-  bool add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud, Pose *map_T_odom);
+  // One FAST-LIO2 scan. Returns true and map_T_odom once localized (also when lost after it).
+  // `cov`: of the pose map_T_odom * odom, map axes, order rotation, translation.
+  bool add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud, Pose *map_T_odom,
+                Eigen::Matrix<double, 6, 6> *cov = nullptr);
 
   // Processes everything pending and writes, when `out_dir` is not empty:
   //   scan_poses.txt   every scan in the map frame from the final pose graph (scans before the
@@ -112,6 +121,7 @@ class Localizer {
   //   keyframes.txt    this run's keyframes: odom pose, final map pose (or nan)
   //   matches.txt      every registration tried (kind 1 with anchor -1: a search with no candidate)
   //   states.txt       when the state changed, in sensor time of the scans (as published)
+  //   sigmas.txt       every scan once localized: the largest sigmas of the published covariance
   void finish(const std::string &out_dir);
 
   LocStats stats() const;
@@ -132,7 +142,7 @@ class Localizer {
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };
   // Why a registration was not used (matches.txt).
-  enum Reject { kUsed = 0, kRegistration, kFreeSpace, kDegenerate, kBoundary, kAmbiguous, kConfirm };
+  enum Reject { kUsed = 0, kRegistration, kFreeSpace, kDegenerate, kBoundary, kAmbiguous, kConfirm, kStale };
   struct MatchLog {
     int kf, anchor, targets;
     char kind;          // 't' tracking, 's' search (best refined candidate), 'c' confirmation
@@ -197,6 +207,13 @@ class Localizer {
   LocStats stats_;
   std::vector<MatchLog, Eigen::aligned_allocator<MatchLog>> log_;  // worker only
   std::vector<std::pair<double, LocState>> states_;                 // state changes, at add_scan
+  struct Sigma {
+    double t, trans, rot;
+    Eigen::Vector3d dir;
+  };
+  std::vector<Sigma> sigmas_;          // at add_scan
+  LocCovariance cov_;
+  int epoch_ = 0;                      // counts state changes made outside the worker
   std::thread thread_;
 };
 

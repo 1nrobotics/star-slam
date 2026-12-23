@@ -99,7 +99,16 @@ star_slam:
         confirm_matches: 2         # [star] a found pose is taken only when this many keyframes after it, each predicted
         confirm_trans: 0.3         # [star] m    with the match before, match with a correction this small
         confirm_rot_deg: 2.0       # [star] deg  (chosen, not measured)
-        lost_after: 10             # [star] keyframes (~10 s moving) without a match: localized -> lost
+        lost_after: 10             # [star] keyframes (~10 s moving) without a match: localized -> lost ...
+        lost_sigma: 0.5            # [star] m; ... or the position's largest sigma above this. The limit from which a
+                                   #        pose counts as wrong in the evaluation (docs/map_localization.md, section 6)
+        # How the covariance grows between matches (loc_covariance.h, docs/degeneracy_plan.md). All chosen by
+        # reasoning, none fitted to a run.
+        growth_accel: 0.05         # [star] m/s^2 along directions the last match does not hold (IMU prediction only):
+                                   #        gravity off by 0.3 deg. 0.5 m after 4.5 s
+        growth_gyro_deg: 0.1       # [star] deg/s about directions the last match does not hold
+        growth_per_m: 0.01         # [star] of the path, all directions
+        growth_rot_deg_per_m: 0.01 # [star]
         # The published map_T_odom follows the graph's at a limited speed; larger steps at once, with a
         # message on /star_slam/correction_jump. All chosen, not measured.
         smooth: true

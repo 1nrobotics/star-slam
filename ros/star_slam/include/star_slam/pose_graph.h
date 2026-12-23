@@ -21,8 +21,10 @@ class PoseGraph {
   explicit PoseGraph(const PoseGraphParams &params);
   ~PoseGraph();
   // Adds keyframe `id` (ids are consecutive from 0). The first one gets a prior at `pose`;
-  // later ones an odometry edge `prev_T_this` to id - 1.
-  void add_keyframe(int id, const Pose &initial, const Pose &prev_T_this);
+  // later ones an odometry edge `prev_T_this` to id - 1. `extra`: covariance on top of the odometry
+  // sigmas (body frame of this keyframe, order rotation, translation).
+  void add_keyframe(int id, const Pose &initial, const Pose &prev_T_this,
+                    const Eigen::Matrix<double, 6, 6> *extra = nullptr);
   // Fixed keyframe (e.g. from a prior map): strong prior, no odometry edge.
   void add_fixed(int id, const Pose &pose);
   void add_loop(int from, int to, const Pose &from_T_to);

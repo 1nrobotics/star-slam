@@ -24,6 +24,7 @@
 | [docs/modes.md](docs/modes.md) | 两种模式的差别、统一接口（话题、TF、服务） |
 | [docs/real_robot.md](docs/real_robot.md) | 真机实验说明（只用 bag 排演过，没有接过传感器） |
 | [docs/results/tudorun.md](docs/results/tudorun.md) | 四足机器人上的 Mid-360 公开数据（TudoRun，动捕真值）上两种模式的结果 |
+| [docs/results/m3dgr.md](docs/results/m3dgr.md) | 真实长走廊（M3DGR，只有首尾真值）上三种模式和地图定位的结果：一条能过，一条失败 |
 | [docs/results/lio_summary.md](docs/results/lio_summary.md) | `lio` 模式（FAST-LIO2）在全部跑过的数据上的结果汇总，和讲解视频的链接 |
 | [docs/results/comparison.md](docs/results/comparison.md) | 各模式在四条序列上的精度对比，包括带旧地图定位 |
 | [docs/voxel_slam_issues.md](docs/voxel_slam_issues.md) | Voxel-SLAM 的问题：反复初始化、中途重置、不闭环 |
@@ -52,6 +53,8 @@ RTK-SLAM 数据集上的结果（检查点上的 3D 均方根误差 [m]；括号
 
 机器人上的 Mid-360（公开数据集 TudoRun：Unitree Go2 四足机器人，动捕真值，8 条室内序列，10 Hz 扫描，每条 1 次运行）：和动捕轨迹比的位置 RMSE，`slam` 最终轨迹 0.005–0.009 m、实时 0.008–0.030 m，8 条都是一次初始化成功；`lio` 在 7 条上是 0.019–0.031 m，在 TudoRun08 上失败（1.04 m，重复 1 次相同；这条录像里 IMU 有 0.2 s 左右的空档）。口径和上表不同（没有官方脚本），两边的数字不能直接比。见 [docs/results/tudorun.md](docs/results/tudorun.md)。
 
+**长走廊里目前不可靠**（公开数据集 M3DGR，轮式机器人，2 条走廊序列，只有首尾真值）：Corridor01 首尾误差 `lio` 0.11 m、`star` 0.04 m、`slam` 1.25 m；Corridor02 三种模式都失败：FAST-LIO2 沿走廊打滑（`lio` 和 `star` 5 次运行里 4 次发散、1 次偏 59 m），`slam` 反复重置。带地图定位时 `star` 也会跟着走偏，约 3 m 时报 `lost`（没有打滑的长走廊里也会报），走出走廊以后不一定找得回来。见 [docs/results/m3dgr.md](docs/results/m3dgr.md)。
+
 `star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。两条验收序列上是 0.043–0.047 和 0.228–0.235 m（2 次；FAST-LIO2 0.044–0.046 和 0.218–0.219 m），没有超过 FAST-LIO2，目前是实验性的。
 
 ## 依赖
@@ -76,6 +79,8 @@ star run slam --seq construction_seq2 --map <slam 运行>  # 读入那次运行�
 star run slam --seq stadtgarten_seq2 --start 20         # 从 bag 的第 20 s 起播（查初始化问题用）
 star run slam --bag my.bag                              # 自己录的 bag（没有真值，不能 star eval）
 star fetch tudorun --seq TudoRun01                      # 四足机器人上的 Mid-360 + 动捕真值，见 datasets/tudorun/README.md
+star fetch m3dgr --seq Corridor01 Corridor02            # 真实长走廊，轮式机器人上的 Mid-360，见 datasets/m3dgr/README.md
+python -m star.eval.ends <run_id> --seq Corridor01      # M3DGR 的首尾误差（只打印）
 python -m star.eval.ate <run_id> --gt <真值.tum> --lever X Y Z   # 和真值轨迹比位置误差（诊断，只打印）
 star live slam                                          # 接实时传感器，Ctrl-C 结束并导出，见 docs/real_robot.md
 star run voxel_slam --seq construction_seq2             # 基线：不经过统一接口，直接读上游输出
@@ -123,4 +128,4 @@ star convert in_ros2 out.bag --rename /robot1/livox/imu:/livox/imu --livox-merge
 
 ## 许可证
 
-本仓库的 Python 工具采用 Apache-2.0（根目录 `LICENSE`）；`ros/star_slam` 链接了 BALM，按 GPL-2.0（`ros/star_slam/LICENSE`）。上游代码和数据集的许可证见 `docs/licenses.md`：Voxel-SLAM、FAST_LIO、BALM 和 HBA 是 GPL-2.0，RTK-SLAM 数据集是 CC BY 4.0，TudoRun 是 AGPL-3.0。
+本仓库的 Python 工具采用 Apache-2.0（根目录 `LICENSE`）；`ros/star_slam` 链接了 BALM，按 GPL-2.0（`ros/star_slam/LICENSE`）。上游代码和数据集的许可证见 `docs/licenses.md`：Voxel-SLAM、FAST_LIO、BALM 和 HBA 是 GPL-2.0，RTK-SLAM 数据集是 CC BY 4.0，TudoRun 是 AGPL-3.0，M3DGR 的仓库是 MIT（是否覆盖数据没有写明）。

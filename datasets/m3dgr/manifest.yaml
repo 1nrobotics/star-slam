@@ -1,0 +1,53 @@
+# M3DGR (ground robot with a Livox Mid-360), the LiDAR-degeneration sequences Corridor01 and 02,
+# pinned for reproducibility (verified 2026-12-22, see README.md). Repository licence: MIT; whether
+# it covers the data is not stated. Downloaded to $STAR_DATA_ROOT/m3dgr/raw at run time, never
+# stored in this repository.
+repo:                                    # README, calibration.md, checksums.txt, ArUco_evaluate.py
+  url: https://github.com/sjtuyinjie/M3DGR
+  commit: 5fc892c84defef42feb2418f7d38897bef40f490
+# Public OneDrive share links of the README; no login (star/datasets/m3dgr.py).
+onedrive:
+  download: https://onedrive.live.com/personal/2b4bfc0edf421186/_layouts/15/download.aspx?SourceUrl={path}
+# Topics that we use, and the names they get in the converted bags.
+topics:
+  /livox/mid360/lidar: /livox/lidar      # livox_ros_driver2/CustomMsg, 10 Hz
+  /livox/mid360/imu: /livox/imu          # sensor_msgs/Imu, 200 Hz, acceleration in g
+# calibration.md 1.4 and 1.6, p_target = R p_source + T (m).
+extrinsics:
+  camera_to_mid360:
+    T: [0.07433267, -0.03806468, -0.43920869]
+    R: [0.0722207, 0.5210047, 0.8504930, -0.9973866, 0.0394820, 0.0605080, -0.0020542, -0.8526402, 0.5224945]
+  mid360_to_imu:
+    T: [-0.011, -0.02329, 0.04412]
+    R: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+up_in_imu: [-0.470, -0.016, 0.882]       # accelerometer, robot standing: the Mid-360 is pitched by 28 deg
+# still_until / still_from: seconds after the first scan between which the robot moves (wheel
+# odometry of the bag). The truth relates the standing pose before to the standing pose after.
+sequences:
+  Corridor01:
+    first_scan: 1737471526.197362
+    still_until: 4.0
+    still_from: 394.2
+    bag:
+      share: https://1drv.ms/u/c/2b4bfc0edf421186/EYYRQt8O_EsggCtVEAAAAAAB4TZl2037oHILsxEz34jDMQ?e=DP2MDN
+      size: 6860418551
+      # The file OneDrive serves (downloaded twice). It is NOT the one of the authors' checksums.txt:
+      sha256: c6200a1860ed7c8e66a6bbdb464771bd7de7b154f79812d79cc226801b8e1566
+      sha256_checksums_txt: 172f63a8725cc81c010112cef898112a32200a5f0e5c8ef78020e82a0a43da3a
+    gt:
+      share: https://1drv.ms/t/c/2b4bfc0edf421186/EYYRQt8O_EsggCs7EAAAAAAB9NxeDUehtGkARJOAtzvHFQ?e=pwx58Y
+      size: 159
+      sha256: 9620d646a054a9bff2aafba3ff837cfd012edd6ed25cfc3aaf9e3a6a30601ae2
+  Corridor02:
+    first_scan: 1737472022.259907
+    still_until: 7.5
+    still_from: 285.3
+    bag:
+      share: https://1drv.ms/u/c/2b4bfc0edf421186/EYYRQt8O_EsggCtUEAAAAAABp3boeRHucucbSztSVMfwTg?e=deOkBq
+      size: 4961140985
+      sha256: f6ac8ab3e82fa80bab74f20eaeb437bbe68cb2e2e0f4c90ba25248d724743452
+      sha256_checksums_txt: f6ac8ab3e82fa80bab74f20eaeb437bbe68cb2e2e0f4c90ba25248d724743452
+    gt:
+      share: https://1drv.ms/t/c/2b4bfc0edf421186/EYYRQt8O_EsggCs-EAAAAAABcTcjkzwQW-Btr1lN8XCQPA?e=bYKuiP
+      size: 203
+      sha256: f948d27beaa02bd9fdde651e8675524a4126672a277d94596685b0333767b471

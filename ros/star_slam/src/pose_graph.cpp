@@ -37,14 +37,22 @@ struct PoseGraph::Impl {
 PoseGraph::PoseGraph(const PoseGraphParams &params) : impl_(new Impl(params)) {}
 PoseGraph::~PoseGraph() = default;
 
-void PoseGraph::add_keyframe(int id, const Pose &initial, const Pose &prev_T_this) {
+void PoseGraph::add_keyframe(int id, const Pose &initial, const Pose &prev_T_this,
+                             const Eigen::Matrix<double, 6, 6> *extra) {
   auto &d = *impl_;
-  if (d.n == 0)
+  if (d.n == 0) {
     d.new_factors.add(gtsam::PriorFactor<gtsam::Pose3>(
         id, to_gtsam(initial), sigmas(d.prm.prior_sigma_rot, d.prm.prior_sigma_trans)));
-  else
-    d.new_factors.add(gtsam::BetweenFactor<gtsam::Pose3>(
-        id - 1, id, to_gtsam(prev_T_this), sigmas(d.prm.odom_sigma_rot, d.prm.odom_sigma_trans)));
+  } else {
+    gtsam::SharedNoiseModel noise = sigmas(d.prm.odom_sigma_rot, d.prm.odom_sigma_trans);
+    if (extra) {
+      Eigen::Matrix<double, 6, 6> C = *extra;
+      C.diagonal().head<3>().array() += d.prm.odom_sigma_rot * d.prm.odom_sigma_rot;
+      C.diagonal().tail<3>().array() += d.prm.odom_sigma_trans * d.prm.odom_sigma_trans;
+      noise = gtsam::noiseModel::Gaussian::Covariance(C);
+    }
+    d.new_factors.add(gtsam::BetweenFactor<gtsam::Pose3>(id - 1, id, to_gtsam(prev_T_this), noise));
+  }
   d.new_values.insert(id, to_gtsam(initial));
   d.n++;
 }

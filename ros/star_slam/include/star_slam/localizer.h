@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "star_slam/bbs.h"
+#include "star_slam/loc_covariance.h"
 #include "star_slam/loop_closer.h"
 #include "star_slam/map_io.h"
 #include "star_slam/match_check.h"
@@ -60,12 +61,17 @@ struct LocalizerParams {
   // Searched and confirming matches must also pass the free-space check and hold all 6 directions.
   FreeSpaceParams free_space;
   double max_free_space_conflict = 0.25;
+  // ... and hold each translation direction with at least this information (match_check.h), more than
+  // tracking asks for: in a corridor another one fits as well, with the way along it just above `none`.
+  double search_min_trans = 0.025;
   // A found pose becomes `localized` only when the next `confirm_matches` keyframes, each predicted
   // with the match before, match with a correction no larger than this.
   int confirm_matches = 2;
   double confirm_trans = 0.3;        // [m]
   double confirm_rot_deg = 2.0;
-  int lost_after = 10;               // localized -> lost after this many keyframes without a match
+  int lost_after = 10;               // localized -> lost after this many keyframes without a match ...
+  GrowthParams growth;               // ... or when the position's largest sigma (loc_covariance.h)
+  double lost_sigma = 0.5;           // [m] passes this: degenerate for too long
 };
 
 enum class LocState { searching, localized, lost };
@@ -77,6 +83,7 @@ struct LocStats {
   int tried = 0, accepted = 0;
   int searches = 0, found = 0;       // searches run, and those that found a candidate
   int lost = 0;                      // times localized -> lost
+  int lost_degenerate = 0;           // ... of these, because of `lost_sigma`
   int misses = 0;                    // keyframes without a match since the last accepted one
   double last_match_stamp = -1;      // sensor time of the keyframe of the last accepted match
   double dist_since_match = 0;       // [m] FAST-LIO2 path since then (0 before the first one)
@@ -85,6 +92,9 @@ struct LocStats {
   int constrained = 0;               // directions (of 6) the last accepted match holds
   int degenerate = 0;                // accepted matches that held fewer than 6
   double dist_since_full = 0;        // [m] FAST-LIO2 path since the last match that held all 6
+  double sigma_trans = 0;            // [m] largest sigma of the position at the last scan (0 before
+  Eigen::Vector3d sigma_dir = Eigen::Vector3d::Zero();  // the first match) and its direction in the map
+  double sigma_rot = 0;              // [rad]
 };
 
 class Localizer {
@@ -103,8 +113,10 @@ class Localizer {
   // Blocks until every keyframe so far is processed (offline tools and tests).
   void wait_idle();
 
-  // One FAST-LIO2 scan. Returns true and map_T_odom when localized.
-  bool add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud, Pose *map_T_odom);
+  // One FAST-LIO2 scan. Returns true and map_T_odom once localized (also when lost after it).
+  // `cov`: of the pose map_T_odom * odom, map axes, order rotation, translation.
+  bool add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud, Pose *map_T_odom,
+                Eigen::Matrix<double, 6, 6> *cov = nullptr);
 
   // Processes everything pending and writes, when `out_dir` is not empty:
   //   scan_poses.txt   every scan in the map frame from the final pose graph (scans before the
@@ -112,6 +124,7 @@ class Localizer {
   //   keyframes.txt    this run's keyframes: odom pose, final map pose (or nan)
   //   matches.txt      every registration tried (kind 1 with anchor -1: a search with no candidate)
   //   states.txt       when the state changed, in sensor time of the scans (as published)
+  //   sigmas.txt       every scan once localized: the largest sigmas of the published covariance
   void finish(const std::string &out_dir);
 
   LocStats stats() const;
@@ -132,7 +145,7 @@ class Localizer {
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };
   // Why a registration was not used (matches.txt).
-  enum Reject { kUsed = 0, kRegistration, kFreeSpace, kDegenerate, kBoundary, kAmbiguous, kConfirm };
+  enum Reject { kUsed = 0, kRegistration, kFreeSpace, kDegenerate, kBoundary, kAmbiguous, kConfirm, kStale, kPrediction };
   struct MatchLog {
     int kf, anchor, targets;
     char kind;          // 't' tracking, 's' search (best refined candidate), 'c' confirmation
@@ -163,13 +176,26 @@ class Localizer {
   // One registration of the keyframe cloud `src` posed at map_T_body `predicted`, with the checks
   // for its kind.
   MatchLog match(int k, char kind, const Cloud::Ptr &src, const Pose &predicted) const;
-  // Search for keyframe k around `center` (map_T_body), then in the whole map; true and map_T_body
-  // if found.
-  bool search(int k, const Cloud::Ptr &src, const Pose &center, double radius, Pose *found, MatchLog *best);
+  // What a search may find when lost because of `lost_sigma`: until then the matches agreed, so the
+  // place found differs from the predicted pose by at most distinct_* plus 3 sigma, per direction. No
+  // limit along a direction whose sigma has reached the end of its growth.
+  struct Gate {
+    bool on = false;
+    Pose predicted = Pose::Identity();
+    Eigen::Matrix<double, 6, 6> cov = Eigen::Matrix<double, 6, 6>::Zero();
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+  };
+  bool agrees(const Gate &gate, const Pose &found) const;
+  // Search for keyframe k around `center` (map_T_body), then, with `whole_map`, everywhere; true and
+  // map_T_body if found.
+  bool search(int k, const Cloud::Ptr &src, const Pose &center, double radius, bool whole_map, const Gate &gate,
+              Pose *found, MatchLog *best);
   // One of the two (radius <= 0: whole map). `ambiguous`: more than one place fits.
   bool search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3d &R, const Eigen::Vector3d &center,
-                     double radius, Pose *found, MatchLog *best, bool *ambiguous);
-  void add_to_graph(int k, const Pose &odom, const Pose *measured, const MatchLog &log);  // caller holds mu_
+                     double radius, const Gate &gate, Pose *found, MatchLog *best, bool *ambiguous);
+  // `apart`: found again so far from the prediction that FAST-LIO2's path does not lead there; the
+  // graph goes on from the measured pose without an edge to the keyframe before. Caller holds mu_.
+  void add_to_graph(int k, const Pose &odom, const Pose *measured, const MatchLog &log, bool apart);
 
   LocalizerParams prm_;
   std::shared_ptr<const PriorMap> map_;
@@ -192,11 +218,19 @@ class Localizer {
   int pending_ = 0;                    // > 0: a search found map_T_odom = pending_T_; matches so far
   double full_stamp_ = -1;             // keyframe time of the last match that held all 6 directions
   Pose pending_T_ = Pose::Identity();
+  bool lost_by_sigma_ = false;         // lost: because of `lost_sigma`, not of missing matches
   Eigen::Vector3d odom_down_ = Eigen::Vector3d::Zero();
   int graph_first_ = -1;
   LocStats stats_;
   std::vector<MatchLog, Eigen::aligned_allocator<MatchLog>> log_;  // worker only
   std::vector<std::pair<double, LocState>> states_;                 // state changes, at add_scan
+  struct Sigma {
+    double t, trans, rot;
+    Eigen::Vector3d dir;
+  };
+  std::vector<Sigma> sigmas_;          // at add_scan
+  LocCovariance cov_;
+  int epoch_ = 0;                      // counts state changes made outside the worker
   std::thread thread_;
 };
 

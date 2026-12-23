@@ -18,7 +18,7 @@
 //
 // The outputs have the names and meaning of the other two modes (docs/modes.md, section 3).
 // Stamps are FAST-LIO2's: scan end. Twist is not filled; the covariance is FAST-LIO2's,
-// copied without rotating it by the correction.
+// copied without rotating it by the correction (mapping; localization: below).
 //
 // Files: nothing is written unless ~out_dir is set. ~record_realtime additionally writes every
 // published pose to out_dir/realtime_poses.txt as it is published (the offline runs use it).
@@ -27,7 +27,9 @@
 // loaded and fixed, nothing is mapped (docs/map_localization.md). Outputs then:
 //      TF ~odom_frame -> ~body_frame   FAST-LIO2's pose, from the first scan on
 //      TF ~map_frame -> ~odom_frame    the correction, once localized
-//      ~odometry, ~cloud_registered    in ~map_frame, once localized
+//      ~odometry, ~cloud_registered    in ~map_frame, once localized; the covariance is that of
+//                                      the pose in the map (loc_covariance.h; rotation about the
+//                                      map's axes), also while lost
 //      ~correction_jump geometry_msgs/TransformStamped  the correction was changed in one step by
 //                                      more than the smoother's limits: new_T_old in ~map_frame
 //                                      (correction_smoother.h); smaller changes fade in
@@ -102,6 +104,8 @@ BackendParams read_params(ros::NodeHandle &pnh) {
   pnh.param("loop/max_inlier_rmse", prm.loop.max_inlier_rmse, prm.loop.max_inlier_rmse);
   pnh.param("loop/max_correction_trans", prm.loop.max_correction_trans, prm.loop.max_correction_trans);
   pnh.param("loop/max_correction_rot_deg", prm.loop.max_correction_rot_deg, prm.loop.max_correction_rot_deg);
+  pnh.param("loop/none_trans", prm.loop_degeneracy.none_trans, prm.loop_degeneracy.none_trans);
+  pnh.param("loop/none_rot", prm.loop_degeneracy.none_rot, prm.loop_degeneracy.none_rot);
   pnh.param("graph/odom_sigma_rot", prm.graph.odom_sigma_rot, prm.graph.odom_sigma_rot);
   pnh.param("graph/odom_sigma_trans", prm.graph.odom_sigma_trans, prm.graph.odom_sigma_trans);
   pnh.param("graph/loop_sigma_rot", prm.graph.loop_sigma_rot, prm.graph.loop_sigma_rot);
@@ -145,6 +149,7 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/bbs_relative_score", p.bbs.relative_score, p.bbs.relative_score);
   pnh.param("localization/bbs_max_points", p.bbs.max_points, p.bbs.max_points);
   pnh.param("localization/max_free_space_conflict", p.max_free_space_conflict, p.max_free_space_conflict);
+  pnh.param("localization/search_min_trans", p.search_min_trans, p.search_min_trans);
   pnh.param("localization/well_trans", p.degeneracy.well_trans, p.degeneracy.well_trans);
   pnh.param("localization/none_trans", p.degeneracy.none_trans, p.degeneracy.none_trans);
   pnh.param("localization/well_rot", p.degeneracy.well_rot, p.degeneracy.well_rot);
@@ -157,6 +162,12 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/confirm_trans", p.confirm_trans, p.confirm_trans);
   pnh.param("localization/confirm_rot_deg", p.confirm_rot_deg, p.confirm_rot_deg);
   pnh.param("localization/lost_after", p.lost_after, p.lost_after);
+  pnh.param("localization/lost_sigma", p.lost_sigma, p.lost_sigma);
+  pnh.param("localization/growth_accel", p.growth.accel, p.growth.accel);
+  pnh.param("localization/growth_gyro_deg", p.growth.gyro_deg, p.growth.gyro_deg);
+  pnh.param("localization/growth_per_m", p.growth.drift_per_m, p.growth.drift_per_m);
+  pnh.param("localization/growth_rot_deg_per_m", p.growth.drift_rot_deg_per_m, p.growth.drift_rot_deg_per_m);
+  p.growth.max_sigma = p.max_search_radius;
   p.bbs.distinct_trans = p.distinct_trans;
   p.bbs.distinct_rot_deg = p.distinct_rot_deg;
   return p;
@@ -347,7 +358,9 @@ class Node {
     last_T_ = T;
     have_T_ = true;
     Pose C;
-    const bool localized = loc_->add_scan(stamp, T, cloud, &C);  // C: the pose graph's
+    Eigen::Matrix<double, 6, 6> cov = Eigen::Matrix<double, 6, 6>::Zero();
+    const bool localized = loc_->add_scan(stamp, T, cloud, &C, &cov);  // C: the pose graph's
+    const Pose G = C * T;
     if (publish_tf_) send_tf(odom->header.stamp, odom_frame_, body_, T);
     ++poses_;
     last_wall_ = ros::WallTime::now().toSec();
@@ -375,6 +388,13 @@ class Node {
     out.header.stamp = odom->header.stamp;
     out.header.frame_id = map_frame_;
     out.child_frame_id = body_;
+    // What the smoother still holds back is an error of this pose too. ROS: translation first.
+    const Eigen::AngleAxisd turn(G.linear() * W.linear().transpose());
+    Eigen::Matrix<double, 6, 1> pending;
+    pending << turn.angle() * turn.axis(), G.translation() - W.translation();
+    cov += pending * pending.transpose();
+    for (int r = 0; r < 6; r++)
+      for (int c = 0; c < 6; c++) out.pose.covariance[6 * r + c] = cov((r + 3) % 6, (c + 3) % 6);
     out.pose.pose.position.x = W.translation().x();
     out.pose.pose.position.y = W.translation().y();
     out.pose.pose.position.z = W.translation().z();
@@ -382,7 +402,6 @@ class Node {
     out.pose.pose.orientation.y = q.y();
     out.pose.pose.orientation.z = q.z();
     out.pose.pose.orientation.w = q.w();
-    out.pose.covariance = odom->pose.covariance;
     pub_odom_.publish(out);
     ++published_;
     if (rt_.is_open())
@@ -521,6 +540,9 @@ class Node {
         << ", \"pending_correction_m\": " << pending_correction_ << ", \"jumps\": " << jumps_
         << ", \"constrained\": " << l.constrained << ", \"degenerate\": " << l.degenerate
         << ", \"dist_since_full_match_m\": " << l.dist_since_full
+        << ", \"sigma_m\": " << l.sigma_trans << ", \"sigma_dir\": [" << l.sigma_dir.x() << ", " << l.sigma_dir.y()
+        << ", " << l.sigma_dir.z() << "], \"sigma_rot_deg\": " << l.sigma_rot * 180 / M_PI
+        << ", \"lost_degenerate\": " << l.lost_degenerate
         << ", \"backend_ms\": " << l.last_ms << ", \"max_jump_m\": " << jump_ << ", \"resets\": " << resets_ << "}";
     } else {
     const BackendStats b = backend_->stats();

@@ -78,7 +78,7 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 | | `star` |
 |---|---|
 | 位姿 | 后端的修正量 × FAST-LIO2 的位姿，每帧一个。**回环成立时会跳**（和 `slam` 一样），中间不跳不漂 |
-| 时间戳、协方差 | 和 `lio` 相同：扫描结束时刻；FAST-LIO2 的滤波协方差，没有按修正量旋转 |
+| 时间戳、协方差 | 和 `lio` 相同：扫描结束时刻；FAST-LIO2 的滤波协方差，没有按修正量旋转。在已有地图上定位时协方差是我们自己算的（3a） |
 | 世界系 | FAST-LIO2 的世界系（开机时的 IMU 系，不按重力摆正），回环后按修正量变 |
 | 当前扫描的点云 | FAST-LIO2 的去畸变扫描（IMU 系）按发布的位姿变到世界系 |
 | 输出来自 | 后端节点 `star_slam_node` 自己（不经过 `star_slam_interface`），节点名同样是 `star_slam` |
@@ -101,10 +101,10 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 |---|---|
 | TF `odom → imu` | FAST-LIO2 的位姿，从第一帧起，连续 |
 | TF `map → odom` | 地图匹配的修正量，定位上以后才有；跟丢时保持最后的值 |
-| `/star_slam/odometry`、`/star_slam/cloud_registered` | 在 `map` 系，定位上以后才发。小的修正按最多 0.1 m/s、2°/s 走完；大于 0.3 m 或 3° 的一步到位 |
+| `/star_slam/odometry`、`/star_slam/cloud_registered` | 在 `map` 系，定位上以后才发。小的修正按最多 0.1 m/s、2°/s 走完；大于 0.3 m 或 3° 的一步到位。**协方差**表示在地图里有多不确定（`map` 系的轴，ROS 的顺序）：匹配约束不住的方向会随时间变大，走廊里就是沿走廊的方向。下游应当看它，不要只看 `loc_state` |
 | `/star_slam/correction_jump` | `geometry_msgs/TransformStamped`，`新_T_旧`（`map` 系）：修正一步到位时发一条，下游据此清掉旧的局部规划。第一次定位上不发 |
-| `/star_slam/status` | `loc_state`（`searching` / `localized` / `lost`）、`matches`（接受 / 尝试）、`searches`（找到 / 搜索）、`lost`、`misses`、`last_match_age_s`、`dist_since_match_m`、`last_correction_m`；`pending_correction_m`（还没走完的修正）、`jumps`（一步到位的次数）、`constrained`（上次接受的匹配约束住几个方向，满分 6）、`degenerate`（没约束住 6 个的次数）、`dist_since_full_match_m` |
-| 初值 | 默认是地图的第一个关键帧（从建图的起点出发）；参数 `localization/init_pose`；运行中 rviz 的 `/initialpose`（`map` 系）。先在初值 5 m 内、所有航向上搜索，没有再搜整张地图（`localization/global_search`），所以初值可以不给 |
+| `/star_slam/status` | `loc_state`（`searching` / `localized` / `lost`）、`matches`（接受 / 尝试）、`searches`（找到 / 搜索）、`lost`、`misses`、`last_match_age_s`、`dist_since_match_m`、`last_correction_m`；`pending_correction_m`（还没走完的修正）、`jumps`（一步到位的次数）、`constrained`（上次接受的匹配约束住几个方向，满分 6）、`degenerate`（没约束住 6 个的次数）、`dist_since_full_match_m`；`sigma_m`（位置最大的标准差）、`sigma_dir`（它的方向，`map` 系）、`sigma_rot_deg`、`lost_degenerate`（因为 `sigma_m` 超过 `localization/lost_sigma` = 0.5 m 而报 `lost` 的次数）。`lost` 时位姿照样发布，但只是推算 |
+| 初值 | 默认是地图的第一个关键帧（从建图的起点出发）；参数 `localization/init_pose`；运行中 rviz 的 `/initialpose`（`map` 系）。先在初值 5 m 内、所有航向上搜索，没有再搜整张地图（`localization/global_search`），所以初值可以不给。因为退化太久而 `lost` 以后，朝向和推算差 10° 以上的地方不会被接受，机器人那时被搬走要用 `/initialpose` |
 | `/star_slam/finish` | 设了 `out_dir` 时写出逐帧位姿（地图系，最终位姿图）、本次关键帧、全部配准记录；不写新地图 |
 | `/star_slam/save_map` | 不可用（定位不建图） |
 

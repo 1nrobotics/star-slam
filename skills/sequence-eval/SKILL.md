@@ -11,7 +11,7 @@ description: 在 RTK-SLAM 数据集的一条序列（或 smoke 片段）上跑�
 
 TudoRun（机器人上的 Mid-360，动捕真值）不走这个流程：它没有检查点，也没有官方脚本，`star eval` 用不了。取数据用 `star fetch tudorun --seq <序列>`，运行用 `star run slam|lio --bag`，误差用 `python -m star.eval.ate`（只打印）。口径和已有的数字见 [datasets/tudorun/README.md](../../datasets/tudorun/README.md) 第 6 节和 [docs/results/tudorun.md](../../docs/results/tudorun.md)。这份指南里的两条规则（有差别时至少再跑一次、单帧最大耗时超过 100 ms 的运行不能用）照样适用。
 
-M3DGR 的 Corridor01、Corridor02（真实长走廊，退化场景）也不走这个流程：真值只有首尾两个时刻的相对位姿。取数据用 `star fetch m3dgr --seq Corridor01 Corridor02`，运行用 `star run <模式> --bag $STAR_DATA_ROOT/m3dgr/bags/<序列>.bag --name <名字>`（每次运行用不同的名字，同名会写进同一个目录），误差用 `python -m star.eval.ends <run_id> --seq <序列>`（只打印；加 `--official-python` 和官方脚本对数）。改了里程计、退化判断、回环或定位状态的逻辑时要跑这两条，Corridor02 目前是失败的，至少跑 2 次。口径见 [datasets/m3dgr/README.md](../../datasets/m3dgr/README.md) 第 6 节，已有的数字见 [docs/results/m3dgr.md](../../docs/results/m3dgr.md)。
+M3DGR 的 Corridor01、Corridor02（真实长走廊，退化场景）也不走这个流程：真值只有首尾两个时刻的相对位姿。取数据用 `star fetch m3dgr --seq Corridor01 Corridor02`，运行用 `star run <模式> --bag $STAR_DATA_ROOT/m3dgr/bags/<序列>.bag --name <名字>`（每次运行用不同的名字，同名会写进同一个目录），误差用 `python -m star.eval.ends <run_id> --seq <序列>`（只打印；加 `--official-python` 和官方脚本对数）。改了里程计、退化判断、回环或定位状态的逻辑时要跑这两条，Corridor02 建图目前是失败的，至少跑 2 次。改了定位还要在 Corridor01 的地图里定位 Corridor02（`star run star --bag … --map <Corridor01 的 star 运行>`，2 次），看 `star_slam/states.txt`：两条长走廊都该报 `lost`，而且**每一次找回的位置都要核对**（走廊互相很像，认错时内点率也有 0.9）。口径见 [datasets/m3dgr/README.md](../../datasets/m3dgr/README.md) 第 6 节，已有的数字见 [docs/results/m3dgr.md](../../docs/results/m3dgr.md)。
 
 ## 1. 构建镜像
 

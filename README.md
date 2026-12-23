@@ -29,6 +29,7 @@
 | [docs/voxel_slam_issues.md](docs/voxel_slam_issues.md) | Voxel-SLAM 的问题：反复初始化、中途重置、不闭环 |
 | [docs/lightning_lm_notes.md](docs/lightning_lm_notes.md) | lightning-lm 对标：核实结果和探查数字（不是正式结果）。它不集成进系统，只用来对比评估 |
 | [docs/map_reuse.md](docs/map_reuse.md) | 先建图、再在图里定位：Voxel-SLAM 能做到什么，怎么用，怎么评测 |
+| [docs/map_localization.md](docs/map_localization.md) | `star` 模式存地图和在固定地图上定位：设计和用法；结果在 [docs/results/map_localization.md](docs/results/map_localization.md) |
 | [docs/results/modes.md](docs/results/modes.md) | 两种模式经统一接口的验证结果，与基线对照 |
 | [docs/results/voxel_slam.md](docs/results/voxel_slam.md) | 精度报告：Voxel-SLAM、FAST-LIO2 和 RTK 的对比 |
 | [docs/results/phase1.md](docs/results/phase1.md) | FAST-LIO2 的验收结果 |

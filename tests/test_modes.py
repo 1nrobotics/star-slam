@@ -262,6 +262,46 @@ def test_star_copies_both_configs(tmp_path, monkeypatch):
     cmd = modes._prepare("star", tmp_path, "img", None, {})
     assert (tmp_path / "fast_lio_config.yaml").exists() and (tmp_path / "star_slam_config.yaml").exists()
     assert any(c.endswith(":/backend_config.yaml:ro") for c in cmd)
-    assert modes._container_args("star") == ["--backend-config", "/backend_config.yaml"]
+    assert modes._container_args("star", tmp_path) == ["--backend-config", "/backend_config.yaml"]
     with pytest.raises(SystemExit):
         modes._prepare("lio", tmp_path / "l", "img", None, {}, backend_config=tmp_path / "star_slam_config.yaml")
+
+
+def test_star_localization_mounts_the_map(tmp_path, monkeypatch):
+    monkeypatch.setattr(modes.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "sha256:x\n"})())
+    prior = tmp_path / "map_run"
+    with pytest.raises(SystemExit):  # no saved map yet
+        modes._prepare("star", tmp_path / "a", "img", None, {}, prior=prior)
+    (prior / "star_slam" / "map").mkdir(parents=True)
+    (prior / "star_slam" / "map" / "map.json").write_text("{}")
+    out = tmp_path / "b"
+    cmd = modes._prepare("star", out, "img", None, {}, prior=prior)
+    assert f"{prior / 'star_slam' / 'map'}:/map:ro" in cmd
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["localization"] and meta["prior_map_dir"] == str(prior)
+    assert modes._container_args("star", out)[-2:] == ["--map-dir", "/map"]
+    with pytest.raises(SystemExit):
+        modes._prepare("lio", tmp_path / "c", "img", None, {}, prior=prior)
+
+
+def test_export_localization(tmp_path):
+    stamps = 100.0 + 0.1 * np.arange(6)
+    lio = np.c_[np.arange(6.0), np.zeros(6), np.zeros(6)]
+    write_fast_lio_record(tmp_path / "record.bag", stamps, lio, False)
+    (tmp_path / "meta.json").write_text(json.dumps({"localization": True}))
+    s = tmp_path / "star_slam"
+    s.mkdir()
+    q = "0 0 0 1"
+    # published only from the third scan on (localized then); final: all scans
+    (s / "realtime_poses.txt").write_text("# h\n" + "".join(f"{t} {x + 1} 0 0 {q}\n" for t, x in zip(stamps[2:], lio[2:, 0])))
+    (s / "scan_poses.txt").write_text("# h\n" + "".join(f"{t} {x + 1} 0 0 {q} 0\n" for t, x in zip(stamps, lio[:, 0])))
+    (s / "keyframes.txt").write_text("# h\n0 100.0 1 0 0 0 0 0 0 1 1 0 0 0 0 0 1\n1 100.3 1 3 0 0 0 0 0 1 4 0 0 0 0 0 1\n")
+    # keyframe 0: a search that found a candidate; keyframe 1: its confirmation
+    (s / "matches.txt").write_text("# h\n0 1 4 10 1 1 0.7 0.1 0.5 3 2400 " + "0 " * 14 + "\n"
+                                   "1 2 5 3 1 1 0.8 0.1 0.2 1 120 " + "0 " * 14 + "\n")
+    r = modes._export("star", tmp_path, snap=False)
+    assert r["poses_realtime"] == 4 and r["poses_final"] == 6
+    assert r["localization"]["tried"] == 1 and r["localization"]["accepted"] == 1
+    assert r["localization"]["searches"] == 1 and r["localization"]["searches_found"] == 1
+    assert r["prior_map"] == {"relocalised": True, "first_edge_time": 100.3, "realtime_from": 100.2}
+    np.testing.assert_allclose(export.read_tum(tmp_path / "traj_imu.tum")[1][:, 0], lio[2:, 0] + 1)

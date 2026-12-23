@@ -185,3 +185,34 @@
   - 两条验收序列没有用 `star` 模式做 1 倍速完整运行
   - 后端内存没有上限，长时间运行没有测；真机没有
   - 见 [star_slam_node.md](star_slam_node.md) 第 4 节末尾
+
+## 2026-12-22
+
+- 「推送开 PR，然后检查远端可以合并的 PR」，答复「1」（从下往上逐个合）：开了 #8（`feature/star-slam-node`）；#2–#8 按栈的顺序逐个把目标改成 `main` 后用 merge commit 合并，7 次都没有冲突。合并后 `main`（`d754023`）和 `feature/star-slam-node` 的内容相同。远端的功能分支没有删。这些 PR 都没有 CI 和评审
+- 「做存地图和地图上的重定位；做之前设计方案，先对比 GLIM 和 lightning-lm 怎么做」
+  - 读了 GLIM（`1a197c9`，MIT）、glim_ros1/ros2、glim_ext、gtsam_points 和 lightning-lm（`89d6347`，无许可证）的源码，仓库外克隆，没有编译和运行
+  - 看到的：GLIM 能存整图、离线合并会话，没有在已有地图上定位的功能；lightning-lm 有定位模式（关键帧配 NDT、地图固定、5 帧滑窗位姿图），但在线初值写死为单位阵、不做搜索，初始化以后匹配一律判成功，没有自动重定位
+  - 方案写在 [map_localization.md](map_localization.md)：存关键帧地图目录；定位时 FAST-LIO2 不动，后端拿关键帧配固定地图（推荐的 L1）；初值 + 附近搜索；跟丢的状态机；用对齐 M 评测
+  - 确认：L1；有初值 + 附近搜索；定位模式用 `map → odom → imu`，`/star_slam/odometry` 在地图系、定位上才发；lightning-lm 不跑；认错门槛 0.5 m（map_localization.md 第 6 节）
+  - M1（存地图）：`star` 模式 `finish` 时写地图目录 `out_dir/map/`（关键帧位姿和点云、位姿图的边、`map.pcd`、`map.json` 里的重力方向），新服务 `/star_slam/save_map`。估计逻辑没动：smoke 和 construction_seq2 的回放和 12-21 逐字节相同；smoke 完整运行 0.051 m、交叉验证 OK（各 1 次）。重力的整段平均和按 FAST-LIO2 做法的初值差 0.36°。`save_map` 服务运行中调用没试过；回放的运行没有 IMU，地图里没有重力
+- M2–M4（在地图上定位）：`6bee3e8`。后端拿关键帧对固定的地图做 GICP，在初值附近搜索，找到后要再确认一次，跟丢后进入 `lost`；定位模式下 TF 是 `map → odom → imu`。实现说明在 [map_localization.md](map_localization.md) 第 8 节
+  - 跑了 6 次定位、3 次建图，都是 1 倍速、各 1 次。结果在 [results/map_localization.md](results/map_localization.md)，交叉验证都 OK
+  - 对齐 M（实时发布的位姿）：construction 0.052 m 和 0.046 m（不算 MS0004）；stadtgarten_seq2 → seq1 0.186 m；stadtgarten_seq1 → seq2 0.507 m（两条序列只部分重合，跟丢 3 次，最长一次搜索 58 s，生效时跳 0.84 m）
+  - 从 300 s 开始、没有初值的那次：114 次搜索都没找到，整段不发布（没有全局重定位）。给了偏 2 m / 30° 的初值，那次定上了，0.058 m
+- 第一轮结束时没解决的（下面「全部做」那一条里都处理了）：
+  - **selftest「另一个地方的地图」不通过**：一个错 7.2 m 的位姿被接受了（内点率约 0.53），错误匹配能通过搜索、确认和跟踪。这一项原来时好时坏（同一个镜像 12 次失败 9 次），查明是测试自己读了已释放的点云（这一条起初写成线程时序，是错的）；改好以后 8 次都失败，结果相同。镜像构建会跑 selftest，所以现在构建不通过。接受规则怎么改等决定
+  - 工作区里还有没提交的改动：`states.txt` 记录状态切换的时刻；`matches.txt` 里搜索失败的行类别改成 1。这些改动碰上上一条，构建不通过，没有提交也没有跑
+  - stadtgarten_seq1 → seq2 上「认错」几次给不出准数：输出里没有状态切换的时刻
+  - TudoRun（M5）、运行中调 `save_map`、`/initialpose`、`star live star --map` 都没做
+- 拿另一个场地的地图定位（第一轮代码，各 1 次）：两次都从头到尾没有发布
+- 「重新 review 我们的定位算法设计，和主流 SOTA 比」，然后「全部做，做完给我结论」。设计和门槛的依据在 [map_localization.md](map_localization.md) 第 10 节，结果在 [results/map_localization.md](results/map_localization.md) A 部分
+  - 做了：拒绝错的地图（穿墙检查、连续确认、歧义判断）；匹配按方向决定信任多少；输出平滑；CPU 分支定界的整图搜索；和 FAST_LIO_LOCALIZATION 对比
+  - selftest 全部通过，构建恢复正常；smoke 0.053 m，交叉验证 OK。8 次运行全部重跑，各 1 次
+  - 没有初值从 300 s 开始：以前定不上，现在 4.1 s 定上，0.056 m。单次搜索最长 58 s → 5 s。两次错的地图仍然都不发布；离线冷启动 157 次（其中 49 次用错的地图）没有认错
+  - 精度没有变好（construction 0.052 → 0.059，0.046 → 0.048；stadtgarten 0.186 → 0.186，0.507 → 0.480）
+  - 重跑时发现：从走动中启动时，只用开头 20 个 IMU 样本的重力方向错 5–8°，找对了地方也被拒绝。改成平均值后全部重跑
+  - FAST_LIO_LOCALIZATION（各 1 次，探查数字）：检查点精度相当；约束弱的一段它偏到约 1.1 m，我们 0.11 m；初值偏 2 m / 30° 时它定不上
+- 没解决 / 要问的：
+  - 退化检测在真实数据上没有触发过，只有合成走廊的验证；没有长走廊、重复楼层的数据
+  - stadtgarten_seq1 → seq2：跟丢 4 次，其中一段 450 s 匹配不上只能推算，找回时跳 1.15 m；`localized` 时有 1 个检查点 0.62 m（地图误差还是匹配误差分不清）
+  - TudoRun（M5）、运行中调 `save_map`、`/initialpose`、`star live star --map`、真机都没做

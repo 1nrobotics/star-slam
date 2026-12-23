@@ -9,7 +9,12 @@
 
 #include "star_slam/backend.h"
 #include "star_slam/local_ba.h"
+#include "star_slam/bbs.h"
+#include "star_slam/correction_smoother.h"
+#include "star_slam/localizer.h"
+#include "star_slam/match_check.h"
 #include "star_slam/loop_closer.h"
+#include "star_slam/map_io.h"
 #include "star_slam/pose_graph.h"
 
 using namespace star_slam;
@@ -50,6 +55,33 @@ static Cloud::Ptr room_scan(const Pose &T, int n, double noise) {
   }
   Cloud::Ptr body(new Cloud);
   pcl::transformPointCloud(world, *body, T.inverse().matrix().cast<float>());
+  return body;
+}
+
+// The same room as a lidar sees it: one point per ray, on the first surface it meets (room_scan
+// samples every surface, also those behind a pillar, which the free-space check would hold against
+// it). `sx`, `sy` stretch the room, for a room of another shape.
+static Cloud::Ptr room_rays(const Pose &T, int n, double noise, double sx = 1, double sy = 1) {
+  std::uniform_real_distribution<double> uni(0, 1);
+  std::normal_distribution<double> gauss(0, noise);
+  const Eigen::Vector3d o = T.translation(), hi(12 * sx, 8 * sy, 3);
+  Cloud::Ptr body(new Cloud);
+  for (int i = 0; i < n; i++) {
+    const double az = 2 * M_PI * uni(rng), sz = 2 * uni(rng) - 1, c = std::sqrt(1 - sz * sz);
+    const Eigen::Vector3d local(c * std::cos(az), c * std::sin(az), sz), d = T.linear() * local;
+    double r = 1e9;
+    for (int k = 0; k < 3; k++)
+      if (std::fabs(d[k]) > 1e-9) r = std::min(r, ((d[k] > 0 ? hi[k] : 0) - o[k]) / d[k]);
+    auto pillar = [&](int k, double at, double from, double to) {  // face at p[k] = at
+      const double t = (at - o[k]) / d[k];
+      const double q = o[1 - k] + t * d[1 - k];
+      if (t > 0 && t < r && q > from && q < to) r = t;
+    };
+    pillar(1, 3 * sy, 4 * sx, 5 * sx);
+    pillar(0, 8 * sx, 4 * sy, 5 * sy);
+    const Eigen::Vector3d p = (r + gauss(rng)) * local;
+    body->push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+  }
   return body;
 }
 
@@ -254,6 +286,30 @@ static void test_backend() {
   const bool loaded = pcl::io::loadPCDFile("/tmp/star_slam_selftest_map.pcd", map) == 0;
   CHECK(loaded && map.size() == map_points && map_points > 1000 && map_points < 20 * 6000,
         "map of the keyframes: %zu points written, %zu read back", map_points, map.size());
+  // The map directory: written and read back unchanged.
+  PriorMap saved = backend.snapshot();
+  saved.gravity.down = Eigen::Vector3d(0.1, -0.2, -0.97).normalized();
+  saved.gravity.samples = 1234;
+  std::string err;
+  PriorMap loaded_map;
+  const bool io_ok = save_map("/tmp/star_slam_selftest_mapdir", saved, &err) &&
+                     load_map("/tmp/star_slam_selftest_mapdir", &loaded_map, &err);
+  double pose_err = 0;
+  bool clouds_equal = io_ok && loaded_map.keyframes.size() == saved.keyframes.size() &&
+                      loaded_map.edges.size() == saved.edges.size();
+  for (size_t i = 0; clouds_equal && i < saved.keyframes.size(); i++) {
+    const MapKeyframe &a = saved.keyframes[i], &b = loaded_map.keyframes[i];
+    error(a.pose, b.pose, t, r);
+    pose_err = std::max(pose_err, t + r);
+    clouds_equal = a.id == b.id && a.t == b.t && a.cloud->size() == b.cloud->size();
+    for (size_t j = 0; clouds_equal && j < a.cloud->size(); j++)
+      clouds_equal = a.cloud->points[j].getVector3fMap() == b.cloud->points[j].getVector3fMap();
+  }
+  CHECK(clouds_equal && pose_err < 1e-9 && saved.edges.size() == saved.keyframes.size() - 1 &&
+            (loaded_map.gravity.down - saved.gravity.down).norm() < 1e-12 && loaded_map.gravity.samples == 1234,
+        "map directory: %zu keyframes, %zu edges written and read back (pose difference %.1e)%s%s",
+        loaded_map.keyframes.size(), loaded_map.edges.size(), pose_err, err.empty() ? "" : ", ", err.c_str());
+
   const Pose last = backend.add_scan(106.0, truth.back(), room_scan(truth.back(), 6000, 0.01));
   error(truth.back(), last, t, r);
   worst = t;
@@ -261,11 +317,278 @@ static void test_backend() {
         "pose by %.4f m", backend.keyframes(), worst);
 }
 
+static void test_gravity() {
+  // A body turning about a tilted axis while it stands still: the specific force is -g in the
+  // body frame. The odom frame is the body frame at the first pose, tilted by 20 deg.
+  const Eigen::Vector3d g_level(0, 0, -9.81);
+  const Eigen::Quaterniond tilt(Eigen::AngleAxisd(20 * M_PI / 180, Eigen::Vector3d(1, 1, 0).normalized()));
+  GravityEstimator est;
+  for (int i = 0; i <= 2000; i++) {  // 10 s at 200 Hz, poses at 10 Hz
+    const double t = 0.005 * i;
+    const Eigen::Quaterniond yaw(Eigen::AngleAxisd(0.6 * t, Eigen::Vector3d::UnitZ()));
+    const Eigen::Quaterniond level_T_body = yaw * tilt;          // body attitude in a level frame
+    const Eigen::Quaterniond odom_T_body = tilt.inverse() * level_T_body;  // odom = body at t = 0
+    if (i % 20 == 0) est.add_pose(t, odom_T_body);
+    est.add_imu(t, level_T_body.inverse() * -g_level);
+  }
+  const Gravity g = est.result();
+  const Eigen::Vector3d truth = tilt.inverse() * g_level.normalized();  // down in the odom frame
+  const double a = std::acos(std::min(1.0, g.down.dot(truth))) * 180 / M_PI;
+  const double a0 = std::acos(std::min(1.0, g.down_init.dot(truth))) * 180 / M_PI;
+  CHECK(a < 0.01 && a0 < 0.01 && std::fabs(g.mean_norm - 9.81) < 1e-3,
+        "gravity in a tilted odom frame: %.4f deg (mean of %ld samples), %.4f deg (first %ld)", a, g.samples, a0,
+        g.init_samples);
+
+  // Started while walking: the first samples carry the step's acceleration.
+  GravityEstimator walk;
+  for (int i = 0; i <= 2000; i++) {
+    const double t = 0.005 * i;
+    if (i % 20 == 0) walk.add_pose(t, Eigen::Quaterniond::Identity());
+    walk.add_imu(t, Eigen::Vector3d(4 * std::cos(2 * M_PI * t), 0, 9.81));
+  }
+  const Eigen::Vector3d down = -Eigen::Vector3d::UnitZ();
+  const double w = std::acos(std::min(1.0, walk.result().best().dot(down))) * 180 / M_PI;
+  const double w0 = std::acos(std::min(1.0, walk.result().down_init.dot(down))) * 180 / M_PI;
+  CHECK(w < 0.1 && w0 > 5, "gravity of a start in motion: %.3f deg (first samples only: %.1f deg)", w, w0);
+}
+
+// Two parallel walls, floor and ceiling, open at both ends: nothing holds the pose along x. With
+// `end`, a wall across at x = 0.
+static Cloud::Ptr corridor_scan(const Pose &T, int n, double noise, bool end) {
+  std::uniform_real_distribution<double> uni(0, 1);
+  std::normal_distribution<double> gauss(0, noise);
+  Cloud world;
+  for (int i = 0; i < n; i++) {
+    const double x = T.translation().x() + 40 * uni(rng) - 20, b = uni(rng);
+    Eigen::Vector3d p;
+    switch (i % (end ? 5 : 4)) {
+      case 0: p = {x, 3 * b, 0}; break;
+      case 1: p = {x, 3 * b, 3}; break;
+      case 2: p = {x, 0, 3 * b}; break;
+      case 3: p = {x, 3, 3 * b}; break;
+      default: p = {0, 3 * uni(rng), 3 * b}; break;
+    }
+    p += Eigen::Vector3d(gauss(rng), gauss(rng), gauss(rng));
+    world.push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+  }
+  Cloud::Ptr body(new Cloud);
+  pcl::transformPointCloud(world, *body, T.inverse().matrix().cast<float>());
+  return body;
+}
+
+static void test_match_check() {
+  const Pose A = pose(3, 3, 1.2, 20), B = pose(4, 3.5, 1.3, 35);
+  const Observability room = observability(room_scan(A, 30000, 0.01), room_scan(B, 30000, 0.01), B.inverse() * A, 0.2, 0.2);
+  int c = 0;
+  const DegeneracyParams dp;
+  const auto Cr = match_covariance(room, dp, 0.003, 0.03, &c);
+  CHECK(c == 6 && std::fabs(std::sqrt(Cr(5, 5)) - 0.03) < 0.01,
+        "room: %d of 6 directions held, eigenvalues trans %.3f %.3f %.3f rot %.3f %.3f %.3f", c, room.eig_trans[0],
+        room.eig_trans[1], room.eig_trans[2], room.eig_rot[0], room.eig_rot[1], room.eig_rot[2]);
+  const Pose P = pose(10, 1.5, 1.2, 25), Q = pose(11, 1.4, 1.2, 0);
+  const Observability cor =
+      observability(corridor_scan(P, 30000, 0.01, false), corridor_scan(Q, 30000, 0.01, false), Q.inverse() * P, 0.2, 0.2);
+  const auto Cc = match_covariance(cor, dp, 0.003, 0.03, &c);
+  const Eigen::Vector3d along = P.linear().transpose() * Eigen::Vector3d::UnitX(), across = P.linear().transpose() * Eigen::Vector3d::UnitY();
+  const Eigen::Matrix3d Ct = Cc.bottomRightCorner<3, 3>();
+  CHECK(c == 5 && std::sqrt(along.dot(Ct * along)) > 10 && std::sqrt(across.dot(Ct * across)) < 0.2,
+        "corridor: %d of 6 held, sigma along it %.1f m, across %.3f m; eigenvalues trans %.4f %.3f %.3f rot %.3f %.3f %.3f", c,
+        std::sqrt(along.dot(Ct * along)), std::sqrt(across.dot(Ct * across)), cor.eig_trans[0], cor.eig_trans[1],
+        cor.eig_trans[2], cor.eig_rot[0], cor.eig_rot[1], cor.eig_rot[2]);
+  // A pose graph with a match 1 m off along the corridor: the odometry holds that direction.
+  PoseGraph g((PoseGraphParams()));
+  g.add_start(0, P);
+  g.add_prior(0, P, 0.003, 0.03);
+  g.add_keyframe(1, P, Pose::Identity());
+  Pose off = P;
+  off.translation() += Eigen::Vector3d(1.0, 0.02, 0);
+  g.add_prior(1, off, Cc, 3.55);
+  g.update(2);
+  const Eigen::Vector3d d = g.pose(1).translation() - P.translation();
+  CHECK(std::fabs(d.x()) < 0.02, "a match 1 m off along the corridor moves the keyframe by %.4f m along, %.4f m across", d.x(), d.y());
+
+  // Free space: the room seen in its own map, and in the map of a room whose wall is 3 m closer.
+  auto conflict = [&](double sy) {
+    Cloud map;
+    pcl::transformPointCloud(*room_rays(B, 60000, 0.01, 1, sy), map, (A.inverse() * B).matrix().cast<float>());
+    return free_space_conflict(*room_rays(A, 30000, 0.01), map, FreeSpaceParams());
+  };
+  const FreeSpace same = conflict(1), closer = conflict(5.0 / 8);
+  CHECK(same.ratio < 0.05 && same.cells > 1000 && closer.ratio > 0.25,
+        "free space: conflict %.3f (%d cells) in the right map, %.3f with one wall 3 m closer", same.ratio, same.cells, closer.ratio);
+}
+
+static void test_smoother() {
+  CorrectionSmoother s;
+  const Pose odom = pose(50, 0, 0, 10);
+  Pose C = pose(1, 2, 0, 5);
+  CHECK((s.update(0, C, odom).correction.matrix() - C.matrix()).norm() < 1e-12, "smoother: the first correction is taken as it is");
+  // 0.2 m at the robot: 0.1 m/s, so 2 s in steps of at most 1 cm.
+  Pose W = C * odom;
+  W.translation().x() += 0.2;
+  const Pose C2 = normalized(W * odom.inverse());
+  double largest = 0;
+  bool jump = false;
+  Pose prev = C * odom;
+  int steps = 0;
+  for (int i = 1; i <= 30; i++) {
+    const auto r = s.update(0.1 * i, C2, odom);
+    const Pose now = r.correction * odom;
+    largest = std::max(largest, (now.translation() - prev.translation()).norm());
+    jump |= r.jump;
+    prev = now;
+    if ((now.translation() - W.translation()).norm() > 1e-6) steps = i;
+  }
+  CHECK(!jump && largest < 0.0101 && steps >= 18 && steps <= 20 && (prev.translation() - W.translation()).norm() < 1e-9,
+        "smoother: 0.2 m fades in over %d scans, largest step %.4f m", steps + 1, largest);
+  W.translation().y() += 1.0;
+  const auto r = s.update(3.1, normalized(W * odom.inverse()), odom);
+  CHECK(r.jump && std::fabs((r.moved * prev).translation().y() - W.translation().y()) < 1e-9 &&
+            ((r.correction * odom).translation() - W.translation()).norm() < 1e-9,
+        "smoother: 1 m is taken at once and reported as new_T_old");
+}
+
+static void test_bbs() {
+  // The room as a map, tilted by a gravity direction of its own; small grid, compared with trying
+  // every position and heading.
+  PriorMap map;
+  const Pose tilt = pose(1, 2, 3, 40, 12);  // map_T_room
+  map.gravity.down = tilt.linear() * -Eigen::Vector3d::UnitZ();
+  for (int i = 0; i < 4; i++) {
+    MapKeyframe k;
+    const Pose P = pose(3 + 2 * i, 3 + 0.3 * i, 1.2, 25 * i);
+    k.pose = tilt * P;
+    k.cloud = room_scan(P, 20000, 0.01);
+    map.keyframes.push_back(k);
+  }
+  BbsParams prm;
+  prm.position_radius = 4;
+  prm.position_height = 0.5;
+  prm.yaw_step_deg = 5;
+  const BbsMap bbs(map, prm);
+  const Pose truth = pose(6.2, 4.1, 1.3, 133);
+  const Eigen::Matrix3d R = (tilt * pose(0, 0, 0, 20)).linear();  // right roll and pitch, wrong heading
+  BbsStats st;
+  const BbsCandidates c = bbs.search(room_scan(truth, 12000, 0.01), R, Eigen::Vector3d::Zero(), 0, &st);
+  // The room turned by 180 deg looks almost the same at 0.5 m: the truth must be among the
+  // candidates, which of them it is the refinement decides (test_localizer).
+  double t = 1e9, r = 1e9;
+  bool sorted = true;
+  for (size_t i = 0; i < c.size(); i++) {
+    double ti, ri;
+    error(tilt * truth, c[i].map_T_body, ti, ri);
+    if (ti < 0.9 && ri < 5 && ti < t) t = ti, r = ri;
+    sorted = sorted && (i == 0 || c[i].score <= c[i - 1].score);
+  }
+  CHECK(t < 0.9 && sorted, "branch and bound: one of %zu candidates is %.2f m %.1f deg from the truth, best score %.3f, %ld nodes",
+        c.size(), t, r, c.empty() ? 0 : c[0].score, st.nodes);
+  // The bound: searching a small disc around each candidate must not find anything better than the
+  // best of the whole search, and the disc around the best one must find the same score.
+  double other = 0, same = 0;
+  rng.seed(5);
+  const Cloud::Ptr scan = room_scan(truth, 12000, 0.01);
+  const BbsCandidates whole = bbs.search(scan, R, Eigen::Vector3d::Zero(), 0, nullptr);
+  for (int x = 0; x < 12; x++)
+    for (int y = 0; y < 8; y++) {
+      const BbsCandidates l = bbs.search(scan, R, tilt * Eigen::Vector3d(x + 0.5, y + 0.5, 1.2), 0.8, nullptr);
+      if (!l.empty()) other = std::max(other, l[0].score);
+    }
+  const BbsCandidates l = bbs.search(scan, R, whole[0].map_T_body.translation(), 1.0, nullptr);
+  if (!l.empty()) same = l[0].score;
+  CHECK(other <= whole[0].score + 1e-9 && std::fabs(same - whole[0].score) < 1e-9,
+        "branch and bound: whole map %.3f, best of 96 small searches %.3f, around the best one %.3f", whole[0].score, other, same);
+}
+
+static void test_localizer() {
+  // A map of the room from 8 keyframes; a second run along another path in the same room, whose
+  // odom frame is the map frame moved by 1.5 m and turned by 30 deg. The initial guess (first
+  // keyframe of the run) is the truth off by 0.3 m and 3 deg.
+  auto map = std::make_shared<PriorMap>();
+  for (int i = 0; i < 8; i++) {
+    MapKeyframe k;
+    k.id = i;
+    k.t = i;
+    k.pose = pose(2 + i, 2 + 0.4 * i, 1.2, 15 * i);
+    k.cloud = room_scan(k.pose, 20000, 0.01);
+    map->keyframes.push_back(k);
+  }
+  const Pose map_T_odom = pose(1.5, -0.5, 0.1, 30);
+  LocalizerParams prm;
+  prm.scans_per_keyframe = 2;
+  const Pose first = pose(1.5, 2.5, 1.3, 0);  // truth of the run's first keyframe (i = 0 below)
+  Localizer loc(prm, map, first * pose(0.2, 0.2, 0.1, 3));
+  PoseVec truth;  // map_T_body
+  Pose est = Pose::Identity();
+  bool localized = false;
+  for (int i = 0; i < 30; i++) {
+    truth.push_back(pose(1.5 + 0.25 * i, 2.5 + 0.1 * i, 1.3, -1.5 * i));
+    const Pose odom = map_T_odom.inverse() * truth[i];
+    localized = loc.add_scan(10 + 0.1 * i, odom, room_scan(truth[i], 6000, 0.01), &est);
+  }
+  loc.finish("");
+  const LocStats st = loc.stats();
+  localized = loc.add_scan(13.0, map_T_odom.inverse() * truth.back(), room_scan(truth.back(), 6000, 0.01), &est);
+  double t, r;
+  error(map_T_odom, est, t, r);
+  CHECK(localized && st.accepted >= 10 && t < 0.03 && r < 0.3,
+        "localization in a prior map from a 0.3 m / 3 deg guess: %d / %d matches, map_T_odom error %.4f m %.3f deg",
+        st.accepted, st.tried, t, r);
+  // A guess 4 m and 120 deg off: found by the search (radius 5 m, all headings) and confirmed.
+  Localizer far(prm, map, first * pose(3, -2.5, 0, 120));
+  for (int i = 0; i < 30; i++)
+    localized = far.add_scan(10 + 0.1 * i, map_T_odom.inverse() * truth[i], room_scan(truth[i], 6000, 0.01), &est);
+  far.finish("");
+  const LocStats sf = far.stats();
+  localized = far.add_scan(13.0, map_T_odom.inverse() * truth.back(), room_scan(truth.back(), 6000, 0.01), &est);
+  error(map_T_odom, est, t, r);
+  CHECK(localized && sf.found >= 1 && t < 0.03 && r < 0.3,
+        "search from a 4 m / 120 deg guess: %d of %d searches found, map_T_odom error %.4f m %.3f deg", sf.found,
+        sf.searches, t, r);
+  // A corridor without an end: the poses found there slide along it, so none may be taken.
+  auto tube = std::make_shared<PriorMap>();
+  for (int i = 0; i < 8; i++) {
+    MapKeyframe k;
+    k.id = i;
+    k.pose = pose(10 + 2 * i, 1.5, 1.2, 0);
+    k.cloud = corridor_scan(k.pose, 20000, 0.01, false);
+    tube->keyframes.push_back(k);
+  }
+  Localizer slide(prm, tube, pose(12, 1.5, 1.2, 0));
+  bool taken = false;
+  for (int i = 0; i < 30; i++) {
+    const Pose T = pose(12 + 0.25 * i, 1.5, 1.2, 0);
+    taken |= slide.add_scan(10 + 0.1 * i, map_T_odom.inverse() * T, corridor_scan(T, 6000, 0.01, false), &est);
+  }
+  slide.finish("");
+  CHECK(!taken && slide.stats().accepted == 0, "in a corridor without an end no position is taken (%d searches)",
+        slide.stats().searches);
+  // A map of another place (the room stretched to 1.6 x 0.6): nothing is accepted, nothing published.
+  auto other = std::make_shared<PriorMap>(*map);
+  for (MapKeyframe &k : other->keyframes) {
+    k.pose.translation().x() *= 1.6;
+    k.pose.translation().y() *= 0.6;
+    k.cloud = room_rays(k.pose, 20000, 0.01, 1.6, 0.6);
+  }
+  Localizer wrong(prm, other, first * pose(0.2, 0.2, 0.1, 3));
+  bool any = false;
+  for (int i = 0; i < 30; i++)
+    any |= wrong.add_scan(10 + 0.1 * i, map_T_odom.inverse() * truth[i], room_rays(truth[i], 6000, 0.01), &est);
+  wrong.finish("");
+  const LocStats sw = wrong.stats();
+  CHECK(!any && sw.accepted == 0, "in a map of another place nothing is accepted (%d searches, %d found)",
+        sw.searches, sw.found);
+}
+
 int main() {
   test_local_ba();
   test_loop();
   test_pose_graph();
   test_backend();
+  test_gravity();
+  test_match_check();
+  test_smoother();
+  test_bbs();
+  test_localizer();
   printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);
   return failures ? 1 : 0;
 }

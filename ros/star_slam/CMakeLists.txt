@@ -29,7 +29,8 @@ target_include_directories(star_slam_local_ba PRIVATE ${BALM_DIR}/include ${BALM
 target_compile_options(star_slam_local_ba PRIVATE -w)
 target_link_libraries(star_slam_local_ba ${catkin_LIBRARIES} ${PCL_LIBRARIES} pthread)
 
-add_library(star_slam_backend STATIC src/backend.cpp src/pose_graph.cpp src/loop_closer.cpp)
+add_library(star_slam_backend STATIC src/backend.cpp src/pose_graph.cpp src/loop_closer.cpp src/map_io.cpp src/match_check.cpp src/bbs.cpp
+            src/localizer.cpp)
 target_link_libraries(star_slam_backend star_slam_local_ba ${catkin_LIBRARIES} ${PCL_LIBRARIES} gtsam pthread)
 
 add_executable(star_slam_node src/star_slam_node.cpp)
@@ -43,6 +44,13 @@ target_link_libraries(star_slam_interface ${catkin_LIBRARIES})
 add_executable(star_slam_selftest test/selftest.cpp)
 target_link_libraries(star_slam_selftest star_slam_backend)
 
-install(TARGETS star_slam_node star_slam_interface star_slam_selftest
+# Offline trials of the localizer on recorded runs (docs/map_localization.md, section 10.6).
+add_executable(star_slam_loc_eval test/loc_eval.cpp)
+target_link_libraries(star_slam_loc_eval star_slam_backend)
+add_executable(star_slam_degeneracy_eval test/degeneracy_eval.cpp)
+target_link_libraries(star_slam_degeneracy_eval star_slam_backend)
+
+install(TARGETS star_slam_node star_slam_interface star_slam_selftest star_slam_loc_eval
+        star_slam_degeneracy_eval
         RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(DIRECTORY launch DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})

@@ -99,6 +99,40 @@ def export_backend(out: Path) -> dict:
     return n
 
 
+def export_localization(out: Path) -> dict:
+    """A localization run's files in out/star_slam -> traj_imu.tum (what /star_slam/odometry
+    published, in the map frame, only once localized) and traj_final.tum (every scan in the map
+    frame from the final pose graph), and a summary of the matches against the map."""
+    s = out / "star_slam"
+    n = {"poses_realtime": poses_to_tum(s / "realtime_poses.txt", out / "traj_imu.tum")
+         if np.loadtxt(s / "realtime_poses.txt", comments="#", ndmin=2).size else 0,
+         "poses_final": poses_to_tum(s / "scan_poses.txt", out / "traj_final.tum")
+         if np.loadtxt(s / "scan_poses.txt", comments="#", ndmin=2).size else 0}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = np.loadtxt(s / "matches.txt", comments="#", ndmin=2)
+        kf = np.genfromtxt(s / "keyframes.txt", comments="#", ndmin=2)
+    # columns: keyframe kind(0 tracking, 1 search, 2 confirmation) anchor targets accepted ... wall_ms
+    m = m.reshape(-1, max(m.shape[1], 11)) if m.size else np.zeros((0, 11))
+    tried = m[(m[:, 1] != 1) & (m[:, 2] >= 0)]
+    acc = tried[tried[:, 4] > 0]
+    srch = m[m[:, 1] == 1]
+    kf_t = {int(r[0]): float(r[1]) for r in kf} if len(kf) else {}
+    first = kf_t[int(acc[0, 0])] if len(acc) else None
+    n["localization"] = {"keyframes": len(kf), "tried": int(len(tried)), "accepted": int(len(acc)),
+                         "searches": int(len(srch)), "searches_found": int((srch[:, 4] > 0).sum()),
+                         "first_match_time": first,
+                         "match_ms_p50_max": [float(np.median(tried[:, 10])), float(tried[:, 10].max())]
+                         if len(tried) else None,
+                         "search_ms_p50_max": [float(np.median(srch[:, 10])), float(srch[:, 10].max())]
+                         if len(srch) else None}
+    # For `star eval` (alignment M, as for slam --map): the real-time poses are in the map frame
+    # from the first published one on.
+    rt0 = float(np.loadtxt(s / "realtime_poses.txt", comments="#", ndmin=2)[0, 0]) if n["poses_realtime"] else None
+    n["prior_map"] = {"relocalised": first is not None, "first_edge_time": first, "realtime_from": rt0}
+    return n
+
+
 def replay(src: Path, out: Path, image: str, config: Path = DEFAULT_CONFIG, rate: float = 1.0) -> dict:
     src, out, config = src.resolve(), out.resolve(), config.resolve()
     if not (src / "record.bag").exists():

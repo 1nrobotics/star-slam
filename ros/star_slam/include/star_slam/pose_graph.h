@@ -26,6 +26,13 @@ class PoseGraph {
   // Fixed keyframe (e.g. from a prior map): strong prior, no odometry edge.
   void add_fixed(int id, const Pose &pose);
   void add_loop(int from, int to, const Pose &from_T_to);
+  // For localization on a prior map: a first keyframe with no prior of its own (give it one with
+  // add_prior before the next update), and an absolute pose measurement of keyframe `id`.
+  void add_start(int id, const Pose &initial);
+  void add_prior(int id, const Pose &pose, double sigma_rot, double sigma_trans);
+  // The same with a full covariance (body frame of `pose`, order rotation, translation) and, for
+  // huber_k > 0, a Huber kernel on the norm of the whitened error.
+  void add_prior(int id, const Pose &pose, const Eigen::Matrix<double, 6, 6> &covariance, double huber_k);
   void update(int extra_iterations = 0);
   Pose pose(int id) const;
   int size() const;

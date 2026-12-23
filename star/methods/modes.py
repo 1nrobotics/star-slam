@@ -53,9 +53,18 @@ def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
                 "balm_commit": git_rev(REPO_ROOT / "third_party" / "BALM")}
     elif backend_config is not None:
         raise SystemExit("a back-end config is only for the star mode")
-    if prior is not None:
+    map_dir = None
+    if prior is not None and mode == "star":
+        # Localization in the map that a star-mode run saved (docs/map_localization.md).
+        map_dir = prior.resolve() / "star_slam" / "map"
+        if not (map_dir / "map.json").exists():
+            raise SystemExit(f"{prior} has no saved map ({map_dir}/map.json); map with `star run star` first")
+        if prior_jud is not None:
+            raise SystemExit("--map-jud is for the slam mode")
+        meta = {**meta, "prior_map": prior.name, "prior_map_dir": str(prior.resolve()), "localization": True}
+    elif prior is not None:
         if mode != "slam":
-            raise SystemExit("a prior map can only be loaded in slam mode")
+            raise SystemExit("a prior map can only be loaded in the slam and star modes")
         meta = {**meta, **prior_map.prepare(prior, out, out / m["config_name"], prior_jud)}
     image_id = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", image],
                               capture_output=True, text=True, check=True).stdout.strip()
@@ -72,11 +81,21 @@ def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
         cmd += ["-e", "STAR_OUT=/out"]
     if mode == "star":
         cmd += ["-v", f"{out / m['backend_config_name']}:/backend_config.yaml:ro"]
+    if map_dir is not None:
+        cmd += ["-v", f"{map_dir}:/map:ro"]
     return cmd
 
 
-def _container_args(mode: str) -> list[str]:
-    return ["--backend-config", "/backend_config.yaml"] if mode == "star" else []
+def _meta(out: Path) -> dict:
+    f = out / "meta.json"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def _container_args(mode: str, out: Path) -> list[str]:
+    if mode != "star":
+        return []
+    loc = _meta(out).get("localization")
+    return ["--backend-config", "/backend_config.yaml"] + (["--map-dir", "/map"] if loc else [])
 
 
 def _export(mode: str, out: Path, snap: bool) -> dict:
@@ -114,7 +133,10 @@ def export_star(out: Path) -> dict:
     if export.has_topic(record, "/cloud_registered_body"):
         s.update(export.export_run(record, out))
         (out / "traj_imu.tum").unlink()  # export_run's traj_imu.tum is FAST-LIO2's, written above
-    s.update(star_slam.export_backend(out))
+    if _meta(out).get("localization"):
+        s.update(star_slam.export_localization(out))
+    else:
+        s.update(star_slam.export_backend(out))
     return s
 
 
@@ -142,7 +164,7 @@ def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None,
                    prior, prior_jud, backend_config)
     cmd += ["-v", f"{bag.parent}:/data:ro", image, "python3", "/star_ros/run_mode.py", "--mode", mode,
             "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate),
-            "--start", str(start)] + _container_args(mode)
+            "--start", str(start)] + _container_args(mode, out)
     if (mode == "lio") if record_cloud is None else record_cloud:
         cmd.append("--record-cloud")
     subprocess.run(cmd, check=True)
@@ -164,7 +186,7 @@ def live(mode: str, out: Path, image: str, config: Path | None = None, record_ra
         if os.environ.get(k):
             cmd += ["-e", f"{k}={os.environ[k]}"]
     cmd += [image, "python3", "/star_ros/run_mode.py", "--mode", mode, "--live",
-            "--config", "/config.yaml", "--out", "/out"] + _container_args(mode)
+            "--config", "/config.yaml", "--out", "/out"] + _container_args(mode, out)
     cmd += ["--record-raw"] * record_raw + ["--record-cloud"] * record_cloud
     proc = subprocess.Popen(cmd)
     # Ctrl-C reaches docker through the terminal's process group; a signal sent only to this

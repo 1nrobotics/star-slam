@@ -1,0 +1,203 @@
+// star-slam localization on a prior map (docs/map_localization.md, section 2.2). No ROS.
+//
+// FAST-LIO2 (unmodified) tracks in its own odom frame; this class makes keyframes from its output
+// as the back end does, registers each new keyframe (with the few before it) against the map
+// keyframes near its predicted position (GICP, the checks of the loop closer) and fuses the
+// accepted matches with FAST-LIO2's relative poses in a pose graph of this run's keyframes. The
+// map is fixed: it is not in the graph. Output: map_T_odom, the correction that puts FAST-LIO2's
+// pose into the map frame.
+//
+// Frames: map = the map's frame (map_io.h); odom = FAST-LIO2's world frame of this run.
+#pragma once
+
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "star_slam/bbs.h"
+#include "star_slam/loop_closer.h"
+#include "star_slam/map_io.h"
+#include "star_slam/match_check.h"
+#include "star_slam/pose_graph.h"
+#include "star_slam/types.h"
+
+namespace star_slam {
+
+struct LocalizerParams {
+  int scans_per_keyframe = 10;       // as the back end (BackendParams)
+  double keyframe_min_trans = 0.1;   // [m]
+  double keyframe_min_rot_deg = 5.0; // [deg]
+  double keyframe_downsample = 0.1;  // [m]
+  int source_keyframes = 3;          // this keyframe and the ones before it, registered together
+  double target_radius = 10.0;       // [m] map keyframes this close to the predicted position ...
+  int target_keyframes = 10;         // ... at most this many, nearest first
+  LoopParams match;                  // registration and its checks (search_radius etc. unused)
+  double match_sigma_rot = 0.003;    // [rad] an accepted match as a prior on the keyframe
+  double match_sigma_trans = 0.03;   // [m]
+  PoseGraphParams graph;             // odometry edges between this run's keyframes
+
+  // How far a match is trusted per direction (match_check.h). Tracking matches get a Huber kernel
+  // (`huber_k`, on the norm of the whitened 6-vector) while the keyframe before had a match that
+  // constrained everything; after a gap or a degenerate stretch the correction is large for good
+  // reason, and a kernel would hold it back.
+  DegeneracyParams degeneracy;
+  double huber_k = 3.55;             // sqrt of the 95 % quantile of chi^2 with 6 degrees of freedom
+
+  // Search (state searching or lost): branch and bound (bbs.h) around the guess, then, with
+  // `global_search`, in the whole map. Its candidates are refined with `match`.
+  BbsParams bbs;
+  bool global_search = true;
+  double search_radius = 5.0;        // [m] around the guess (searching)
+  double lost_radius_per_m = 0.1;    // lost: search_radius + this x path since the last match ...
+  double max_search_radius = 30.0;   // [m] ... up to this
+  // Two refined candidates that both pass but differ by more than this, with inlier ratios
+  // closer than `ambiguous_margin`: ambiguous, none is taken.
+  double distinct_trans = 1.0, distinct_rot_deg = 10.0, ambiguous_margin = 0.05;
+  // Searched and confirming matches must also pass the free-space check and hold all 6 directions.
+  FreeSpaceParams free_space;
+  double max_free_space_conflict = 0.25;
+  // A found pose becomes `localized` only when the next `confirm_matches` keyframes, each predicted
+  // with the match before, match with a correction no larger than this.
+  int confirm_matches = 2;
+  double confirm_trans = 0.3;        // [m]
+  double confirm_rot_deg = 2.0;
+  int lost_after = 10;               // localized -> lost after this many keyframes without a match
+};
+
+enum class LocState { searching, localized, lost };
+const char *to_string(LocState s);
+
+struct LocStats {
+  LocState state = LocState::searching;
+  int keyframes = 0, queue = 0;
+  int tried = 0, accepted = 0;
+  int searches = 0, found = 0;       // searches run, and those that found a candidate
+  int lost = 0;                      // times localized -> lost
+  int misses = 0;                    // keyframes without a match since the last accepted one
+  double last_match_stamp = -1;      // sensor time of the keyframe of the last accepted match
+  double dist_since_match = 0;       // [m] FAST-LIO2 path since then (0 before the first one)
+  double last_correction = 0;        // [m] how far the last update moved the newest keyframe
+  double last_ms = 0;                // wall time of the newest keyframe's processing
+  int constrained = 0;               // directions (of 6) the last accepted match holds
+  int degenerate = 0;                // accepted matches that held fewer than 6
+  double dist_since_full = 0;        // [m] FAST-LIO2 path since the last match that held all 6
+};
+
+class Localizer {
+ public:
+  // `initial` = guess of map_T_body of the first keyframe of this run (by default the map's first
+  // keyframe, i.e. starting where the map was started); the search runs around it.
+  Localizer(const LocalizerParams &params, std::shared_ptr<const PriorMap> map, const Pose &initial);
+
+  // Gravity (unit, down) in this run's odom frame, for the search's roll and pitch. Zero (the
+  // default) or a map without gravity: candidates keep the guess's roll and pitch.
+  void set_odom_gravity(const Eigen::Vector3d &down);
+  // A new guess (e.g. /initialpose): map_T_odom. Goes to `searching` around it.
+  void set_guess(const Pose &map_T_odom);
+  ~Localizer();
+
+  // Blocks until every keyframe so far is processed (offline tools and tests).
+  void wait_idle();
+
+  // One FAST-LIO2 scan. Returns true and map_T_odom when localized.
+  bool add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud, Pose *map_T_odom);
+
+  // Processes everything pending and writes, when `out_dir` is not empty:
+  //   scan_poses.txt   every scan in the map frame from the final pose graph (scans before the
+  //                    first match: by FAST-LIO2's relative pose to the first keyframe in the graph)
+  //   keyframes.txt    this run's keyframes: odom pose, final map pose (or nan)
+  //   matches.txt      every registration tried (kind 1 with anchor -1: a search with no candidate)
+  //   states.txt       when the state changed, in sensor time of the scans (as published)
+  void finish(const std::string &out_dir);
+
+  LocStats stats() const;
+
+ private:
+  struct Scan {
+    double t;
+    Pose odom;
+    int kf;
+  };
+  struct Keyframe {
+    double t;
+    Pose odom;
+    Cloud::Ptr cloud;   // body frame; released when no longer needed as a source
+    bool in_graph = false;
+    Pose map = Pose::Identity();
+    double path = 0;    // FAST-LIO2 path length from the first keyframe [m]
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+  };
+  // Why a registration was not used (matches.txt).
+  enum Reject { kUsed = 0, kRegistration, kFreeSpace, kDegenerate, kBoundary, kAmbiguous, kConfirm };
+  struct MatchLog {
+    int kf, anchor, targets;
+    char kind;          // 't' tracking, 's' search (best refined candidate), 'c' confirmation
+    double wall_ms;
+    Pose guess;         // anchor_T_body from the prediction
+    LoopResult r;
+    int reject = kRegistration;
+    FreeSpace fs;       // search and confirmation only
+    Observability obs;
+    int constrained = 0;
+    int visible = 0;    // target keyframes the matched position is not hidden from (hidden_from)
+    Eigen::Matrix<double, 6, 6> cov = Eigen::Matrix<double, 6, 6>::Identity();
+    double score = 0;   // of the branch and bound (search only), with the time and the nodes of
+    double bbs_ms = 0;  // all its passes for this keyframe
+    long bbs_nodes = 0;
+    double rival_ratio = 0, rival_trans = 0, rival_rot_deg = 0;  // ambiguous: the other place, from this one
+    MatchLog(int kf_, char kind_) : kf(kf_), anchor(-1), targets(0), kind(kind_), wall_ms(0), guess(Pose::Identity()) {}
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+  };
+
+  void close_group();   // caller holds mu_
+  void worker();
+  void process(int k);
+  Cloud::Ptr source_cloud(int k) const;  // caller holds mu_
+  // Map keyframes near `p`, nearest first; the first one is the anchor.
+  std::vector<int> targets(const Eigen::Vector3d &p) const;
+  Cloud::Ptr target_cloud(const std::vector<int> &ids) const;
+  // One registration of the keyframe cloud `src` posed at map_T_body `predicted`, with the checks
+  // for its kind.
+  MatchLog match(int k, char kind, const Cloud::Ptr &src, const Pose &predicted) const;
+  // Search for keyframe k around `center` (map_T_body), then in the whole map; true and map_T_body
+  // if found.
+  bool search(int k, const Cloud::Ptr &src, const Pose &center, double radius, Pose *found, MatchLog *best);
+  // One of the two (radius <= 0: whole map). `ambiguous`: more than one place fits.
+  bool search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3d &R, const Eigen::Vector3d &center,
+                     double radius, Pose *found, MatchLog *best, bool *ambiguous);
+  void add_to_graph(int k, const Pose &odom, const Pose *measured, const MatchLog &log);  // caller holds mu_
+
+  LocalizerParams prm_;
+  std::shared_ptr<const PriorMap> map_;
+  Pose initial_;
+  PoseGraph graph_;
+  BbsMap bbs_;
+
+  mutable std::mutex mu_;
+  std::condition_variable cv_, idle_cv_;
+  std::vector<Scan> scans_;
+  std::vector<int> group_scans_;
+  Cloud::Ptr group_cloud_;
+  std::deque<int> queue_;
+  std::deque<Keyframe, Eigen::aligned_allocator<Keyframe>> kfs_;
+  bool stop_ = false, busy_ = false;
+  bool localized_ = false;             // a map_T_odom is known (localized, or lost after it)
+  Pose map_T_odom_ = Pose::Identity();
+  Pose guess_ = Pose::Identity();      // searching: map_T_odom guess
+  bool have_guess_ = false;            // guess_ set (else: from initial_ and the first keyframe)
+  int pending_ = 0;                    // > 0: a search found map_T_odom = pending_T_; matches so far
+  double full_stamp_ = -1;             // keyframe time of the last match that held all 6 directions
+  Pose pending_T_ = Pose::Identity();
+  Eigen::Vector3d odom_down_ = Eigen::Vector3d::Zero();
+  int graph_first_ = -1;
+  LocStats stats_;
+  std::vector<MatchLog, Eigen::aligned_allocator<MatchLog>> log_;  // worker only
+  std::vector<std::pair<double, LocState>> states_;                 // state changes, at add_scan
+  std::thread thread_;
+};
+
+}  // namespace star_slam

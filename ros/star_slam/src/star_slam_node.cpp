@@ -9,7 +9,12 @@
 //      ~status            std_msgs/String (JSON)   1 Hz (wall clock)
 //      TF ~world_frame -> ~body_frame (~publish_tf)
 //      ~finish (std_srvs/Trigger)  process what is pending, optimise the pose graph once more
-//                                  and, with ~out_dir set, write the result files and map.pcd
+//                                  and, with ~out_dir set, write the result files, map.pcd and
+//                                  the map directory out_dir/map
+//      ~save_map (std_srvs/Trigger) write the map directory now (keyframes in the pose graph so
+//                                  far) to ~map_save_dir, default out_dir/map
+// in   IMU (~imu_topic, default: FAST-LIO2's common/imu_topic) only for the gravity direction
+//      stored with the map (map_io.h)
 //
 // The outputs have the names and meaning of the other two modes (docs/modes.md, section 3).
 // Stamps are FAST-LIO2's: scan end. Twist is not filled; the covariance is FAST-LIO2's,
@@ -17,6 +22,16 @@
 //
 // Files: nothing is written unless ~out_dir is set. ~record_realtime additionally writes every
 // published pose to out_dir/realtime_poses.txt as it is published (the offline runs use it).
+//
+// Localization (~map_dir set: a map directory written by a mapping run, map_io.h): the map is
+// loaded and fixed, nothing is mapped (docs/map_localization.md). Outputs then:
+//      TF ~odom_frame -> ~body_frame   FAST-LIO2's pose, from the first scan on
+//      TF ~map_frame -> ~odom_frame    the correction, once localized
+//      ~odometry, ~cloud_registered    in ~map_frame, once localized
+//      ~correction_jump geometry_msgs/TransformStamped  the correction was changed in one step by
+//                                      more than the smoother's limits: new_T_old in ~map_frame
+//                                      (correction_smoother.h); smaller changes fade in
+//      ~finish writes scan_poses.txt, keyframes.txt, matches.txt (and realtime_poses.txt) to out_dir
 //
 // When the input stamps go backwards (a bag started again, FAST-LIO2 restarted) the back end
 // starts from scratch: its world frame is then that of the new input. Counted in `resets`.
@@ -26,7 +41,9 @@
 #include <iomanip>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 
+#include <geometry_msgs/PoseWithCovarianceStamped.h>
 #include <geometry_msgs/TransformStamped.h>
 #include <message_filters/subscriber.h>
 #include <message_filters/time_synchronizer.h>
@@ -40,7 +57,12 @@
 #include <std_srvs/Trigger.h>
 #include <tf2_ros/transform_broadcaster.h>
 
+#include <sensor_msgs/Imu.h>
+
 #include "star_slam/backend.h"
+#include "star_slam/correction_smoother.h"
+#include "star_slam/localizer.h"
+#include "star_slam/map_io.h"
 
 using namespace star_slam;
 
@@ -87,6 +109,69 @@ BackendParams read_params(ros::NodeHandle &pnh) {
   return prm;
 }
 
+LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
+  LocalizerParams p;
+  p.scans_per_keyframe = b.scans_per_keyframe;
+  p.keyframe_min_trans = b.keyframe_min_trans;
+  p.keyframe_min_rot_deg = b.keyframe_min_rot_deg;
+  p.keyframe_downsample = b.keyframe_downsample;
+  p.match = b.loop;  // the loop closer's registration and checks, unless given below
+  p.graph = b.graph;
+  p.match_sigma_rot = b.graph.loop_sigma_rot;
+  p.match_sigma_trans = b.graph.loop_sigma_trans;
+  pnh.param("localization/source_keyframes", p.source_keyframes, p.source_keyframes);
+  pnh.param("localization/target_radius", p.target_radius, p.target_radius);
+  pnh.param("localization/target_keyframes", p.target_keyframes, p.target_keyframes);
+  pnh.param("localization/match_sigma_rot", p.match_sigma_rot, p.match_sigma_rot);
+  pnh.param("localization/match_sigma_trans", p.match_sigma_trans, p.match_sigma_trans);
+  pnh.param("localization/downsample", p.match.downsample, p.match.downsample);
+  pnh.param("localization/max_correspondence", p.match.max_correspondence, p.match.max_correspondence);
+  pnh.param("localization/inlier_distance", p.match.inlier_distance, p.match.inlier_distance);
+  pnh.param("localization/min_inlier_ratio", p.match.min_inlier_ratio, p.match.min_inlier_ratio);
+  pnh.param("localization/max_inlier_rmse", p.match.max_inlier_rmse, p.match.max_inlier_rmse);
+  pnh.param("localization/max_correction_trans", p.match.max_correction_trans, p.match.max_correction_trans);
+  pnh.param("localization/max_correction_rot_deg", p.match.max_correction_rot_deg, p.match.max_correction_rot_deg);
+  pnh.param("localization/search_radius", p.search_radius, p.search_radius);
+  pnh.param("localization/lost_radius_per_m", p.lost_radius_per_m, p.lost_radius_per_m);
+  pnh.param("localization/max_search_radius", p.max_search_radius, p.max_search_radius);
+  pnh.param("localization/global_search", p.global_search, p.global_search);
+  pnh.param("localization/bbs_resolution", p.bbs.resolution, p.bbs.resolution);
+  pnh.param("localization/bbs_yaw_step_deg", p.bbs.yaw_step_deg, p.bbs.yaw_step_deg);
+  pnh.param("localization/bbs_max_range", p.bbs.max_range, p.bbs.max_range);
+  pnh.param("localization/bbs_position_radius", p.bbs.position_radius, p.bbs.position_radius);
+  pnh.param("localization/bbs_position_height", p.bbs.position_height, p.bbs.position_height);
+  pnh.param("localization/bbs_min_score", p.bbs.min_score, p.bbs.min_score);
+  pnh.param("localization/bbs_candidates", p.bbs.candidates, p.bbs.candidates);
+  pnh.param("localization/bbs_relative_score", p.bbs.relative_score, p.bbs.relative_score);
+  pnh.param("localization/bbs_max_points", p.bbs.max_points, p.bbs.max_points);
+  pnh.param("localization/max_free_space_conflict", p.max_free_space_conflict, p.max_free_space_conflict);
+  pnh.param("localization/well_trans", p.degeneracy.well_trans, p.degeneracy.well_trans);
+  pnh.param("localization/none_trans", p.degeneracy.none_trans, p.degeneracy.none_trans);
+  pnh.param("localization/well_rot", p.degeneracy.well_rot, p.degeneracy.well_rot);
+  pnh.param("localization/none_rot", p.degeneracy.none_rot, p.degeneracy.none_rot);
+  pnh.param("localization/huber_k", p.huber_k, p.huber_k);
+  pnh.param("localization/confirm_matches", p.confirm_matches, p.confirm_matches);
+  pnh.param("localization/distinct_trans", p.distinct_trans, p.distinct_trans);
+  pnh.param("localization/distinct_rot_deg", p.distinct_rot_deg, p.distinct_rot_deg);
+  pnh.param("localization/ambiguous_margin", p.ambiguous_margin, p.ambiguous_margin);
+  pnh.param("localization/confirm_trans", p.confirm_trans, p.confirm_trans);
+  pnh.param("localization/confirm_rot_deg", p.confirm_rot_deg, p.confirm_rot_deg);
+  pnh.param("localization/lost_after", p.lost_after, p.lost_after);
+  p.bbs.distinct_trans = p.distinct_trans;
+  p.bbs.distinct_rot_deg = p.distinct_rot_deg;
+  return p;
+}
+
+SmootherParams read_smoother_params(ros::NodeHandle &pnh) {
+  SmootherParams p;
+  pnh.param("localization/smooth", p.enable, p.enable);
+  pnh.param("localization/smooth_speed", p.speed, p.speed);
+  pnh.param("localization/smooth_rot_speed_deg", p.rot_speed_deg, p.rot_speed_deg);
+  pnh.param("localization/jump_trans", p.jump_trans, p.jump_trans);
+  pnh.param("localization/jump_rot_deg", p.jump_rot_deg, p.jump_rot_deg);
+  return p;
+}
+
 class Node {
  public:
   Node(ros::NodeHandle &nh, ros::NodeHandle &pnh)
@@ -95,11 +180,43 @@ class Node {
         sub_cloud_(nh, pnh.param<std::string>("cloud_topic", "/cloud_registered_body"), 2000),
         sync_(sub_odom_, sub_cloud_, 2000) {
     pnh.param<std::string>("world_frame", world_, "world");
+    pnh.param<std::string>("map_dir", map_load_dir_, "");
+    pnh.param<std::string>("map_frame", map_frame_, "map");
+    pnh.param<std::string>("odom_frame", odom_frame_, "odom");
+    if (!map_load_dir_.empty()) {
+      auto map = std::make_shared<PriorMap>();
+      std::string err;
+      if (!load_map(map_load_dir_, map.get(), &err) || map->keyframes.empty())
+        throw std::runtime_error("star_slam: cannot load map " + map_load_dir_ + ": " + (err.empty() ? "no keyframes" : err));
+      map_ = map;
+      loc_prm_ = read_loc_params(pnh, prm_);
+      smooth_prm_ = read_smoother_params(pnh);
+      smoother_ = CorrectionSmoother(smooth_prm_);
+      pub_jump_ = pnh.advertise<geometry_msgs::TransformStamped>("correction_jump", 10);
+      backend_.reset();  // localization does not map
+      initial_ = map_->keyframes.front().pose;
+      std::vector<double> ip;
+      if (pnh.getParam("localization/init_pose", ip) && ip.size() == 7)
+        initial_ = make_pose(Eigen::Quaterniond(ip[6], ip[3], ip[4], ip[5]), Eigen::Vector3d(ip[0], ip[1], ip[2]));
+      else if (!ip.empty())
+        throw std::runtime_error("star_slam: ~localization/init_pose must be [x, y, z, qx, qy, qz, qw]");
+      if (map_->gravity.samples == 0)
+        ROS_WARN("star_slam: the map has no gravity direction; the search keeps the guess's roll and pitch");
+      loc_.reset(new Localizer(loc_prm_, map_, initial_));
+      world_ = map_frame_;
+      sub_initpose_ = nh.subscribe("/initialpose", 1, &Node::onInitialPose, this);
+      ROS_INFO_STREAM("star_slam: localization in " << map_load_dir_ << " (" << map_->keyframes.size()
+                      << " keyframes); first guess: " << (ip.empty() ? "the map's first keyframe" : "~localization/init_pose")
+                      << "; /initialpose (in " << map_frame_ << ") sets a new guess");
+    }
     pnh.param<std::string>("body_frame", body_, "imu");
     pnh.param("publish_tf", publish_tf_, true);
     pnh.param<std::string>("out_dir", out_dir_, "");
     pnh.param("record_realtime", record_realtime_, false);
     pnh.param("map_voxel", map_voxel_, 0.1);
+    pnh.param<std::string>("map_save_dir", map_dir_, out_dir_.empty() ? "" : out_dir_ + "/map");
+    const std::string imu_topic = pnh.param<std::string>("imu_topic", nh.param<std::string>("common/imu_topic", "/livox/imu"));
+    sub_imu_ = nh.subscribe(imu_topic, 4000, &Node::onImu, this);
     if (record_realtime_ && !out_dir_.empty()) {
       rt_.open(out_dir_ + "/realtime_poses.txt");
       rt_ << "# t x y z qx qy qz qw\n" << std::setprecision(15);
@@ -108,6 +225,7 @@ class Node {
     pub_cloud_ = pnh.advertise<sensor_msgs::PointCloud2>("cloud_registered", 10);
     pub_status_ = pnh.advertise<std_msgs::String>("status", 1);
     srv_ = pnh.advertiseService("finish", &Node::onFinish, this);
+    srv_save_ = pnh.advertiseService("save_map", &Node::onSaveMap, this);
     timer_ = nh.createWallTimer(ros::WallDuration(1.0), &Node::onTimer, this);
     sync_.registerCallback(boost::bind(&Node::onScan, this, _1, _2));
     ROS_INFO_STREAM("star_slam: " << sub_odom_.getTopic() << " + " << sub_cloud_.getTopic() << " -> "
@@ -130,8 +248,17 @@ class Node {
     if (stamp < last_stamp_) {
       ROS_WARN_STREAM("star_slam: input stamp went back from " << std::fixed << last_stamp_ << " to " << stamp
                       << "; starting the back end from scratch (its world frame changes)");
-      backend_.reset();  // joins the worker before the new one starts
-      backend_.reset(new Backend(prm_));
+      if (loc_) {
+        loc_.reset();
+        loc_.reset(new Localizer(loc_prm_, map_, initial_));
+        smoother_ = CorrectionSmoother(smooth_prm_);
+        have_correction_ = false;
+        pending_correction_ = 0;
+      } else {
+        backend_.reset();  // joins the worker before the new one starts
+        backend_.reset(new Backend(prm_));
+      }
+      gravity_ = GravityEstimator();
       ++resets_;
     }
     last_stamp_ = stamp;
@@ -142,7 +269,9 @@ class Node {
     const auto &o = odom->pose.pose;
     const Pose T = make_pose(Eigen::Quaterniond(o.orientation.w, o.orientation.x, o.orientation.y, o.orientation.z),
                              Eigen::Vector3d(o.position.x, o.position.y, o.position.z));
+    if (loc_) return onScanLoc(odom, scan, cloud, T, stamp);
     const Pose W = backend_->add_scan(stamp, T, cloud);
+    gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
     const Pose C = W * T.inverse();
     if (have_correction_)
       jump_ = std::max(jump_, ((C * T).translation() - (correction_ * T).translation()).norm());
@@ -191,13 +320,152 @@ class Node {
     recent_.push_back({last_wall_, W.translation().x(), W.translation().y(), W.translation().z()});
   }
 
+  static void fill(const Pose &P, geometry_msgs::Transform *t) {
+    const Eigen::Quaterniond q(P.linear());
+    t->translation.x = P.translation().x();
+    t->translation.y = P.translation().y();
+    t->translation.z = P.translation().z();
+    t->rotation.x = q.x();
+    t->rotation.y = q.y();
+    t->rotation.z = q.z();
+    t->rotation.w = q.w();
+  }
+
+  void send_tf(const ros::Time &stamp, const std::string &parent, const std::string &child, const Pose &P) {
+    geometry_msgs::TransformStamped t;
+    t.header.stamp = stamp;
+    t.header.frame_id = parent;
+    t.child_frame_id = child;
+    fill(P, &t.transform);
+    br_.sendTransform(t);
+  }
+
+  void onScanLoc(const nav_msgs::OdometryConstPtr &odom, const pcl::PointCloud<pcl::PointXYZI> &scan,
+                 const Cloud::Ptr &cloud, const Pose &T, double stamp) {
+    gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
+    loc_->set_odom_gravity(gravity_.result().best());
+    last_T_ = T;
+    have_T_ = true;
+    Pose C;
+    const bool localized = loc_->add_scan(stamp, T, cloud, &C);  // C: the pose graph's
+    if (publish_tf_) send_tf(odom->header.stamp, odom_frame_, body_, T);
+    ++poses_;
+    last_wall_ = ros::WallTime::now().toSec();
+    if (!localized) return;
+    const CorrectionSmoother::Step step = smoother_.update(stamp, C, T);
+    C = step.correction;
+    pending_correction_ = step.pending;
+    if (step.jump) {
+      ++jumps_;
+      geometry_msgs::TransformStamped j;
+      j.header.stamp = odom->header.stamp;
+      j.header.frame_id = map_frame_;
+      j.child_frame_id = map_frame_ + "_before_jump";
+      fill(step.moved, &j.transform);
+      pub_jump_.publish(j);
+    }
+    const Pose W = C * T;
+    if (have_correction_)
+      jump_ = std::max(jump_, ((C * T).translation() - (correction_ * T).translation()).norm());
+    correction_ = C;
+    have_correction_ = true;
+    if (publish_tf_) send_tf(odom->header.stamp, map_frame_, odom_frame_, C);
+    const Eigen::Quaterniond q(W.linear());
+    nav_msgs::Odometry out;
+    out.header.stamp = odom->header.stamp;
+    out.header.frame_id = map_frame_;
+    out.child_frame_id = body_;
+    out.pose.pose.position.x = W.translation().x();
+    out.pose.pose.position.y = W.translation().y();
+    out.pose.pose.position.z = W.translation().z();
+    out.pose.pose.orientation.x = q.x();
+    out.pose.pose.orientation.y = q.y();
+    out.pose.pose.orientation.z = q.z();
+    out.pose.pose.orientation.w = q.w();
+    out.pose.covariance = odom->pose.covariance;
+    pub_odom_.publish(out);
+    ++published_;
+    if (rt_.is_open())
+      rt_ << stamp << ' ' << W.translation().x() << ' ' << W.translation().y() << ' ' << W.translation().z() << ' '
+          << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';
+    if (pub_cloud_.getNumSubscribers() > 0) {
+      pcl::PointCloud<pcl::PointXYZI> world;
+      pcl::transformPointCloud(scan, world, W.matrix().cast<float>());
+      sensor_msgs::PointCloud2 c;
+      pcl::toROSMsg(world, c);
+      c.header.stamp = odom->header.stamp;
+      c.header.frame_id = map_frame_;
+      pub_cloud_.publish(c);
+      ++clouds_;
+    }
+    recent_.push_back({last_wall_, W.translation().x(), W.translation().y(), W.translation().z()});
+  }
+
+  void onInitialPose(const geometry_msgs::PoseWithCovarianceStampedConstPtr &m) {
+    if (m->header.frame_id != map_frame_ && !m->header.frame_id.empty()) {
+      ROS_WARN_STREAM("star_slam: /initialpose in frame '" << m->header.frame_id << "', not " << map_frame_ << "; ignored");
+      return;
+    }
+    if (!have_T_) {
+      ROS_WARN("star_slam: /initialpose before the first scan; ignored");
+      return;
+    }
+    const auto &o = m->pose.pose;
+    // The body (here: the IMU) now. rviz's 2D Pose Estimate has z = 0: the search also tries the
+    // map keyframes near it, which are at the right height.
+    const Pose P = make_pose(Eigen::Quaterniond(o.orientation.w, o.orientation.x, o.orientation.y, o.orientation.z),
+                             Eigen::Vector3d(o.position.x, o.position.y, o.position.z));
+    loc_->set_guess(normalized(P * last_T_.inverse()));
+    ROS_INFO_STREAM("star_slam: new guess from /initialpose at " << P.translation().transpose() << "; searching");
+  }
+
+  void onImu(const sensor_msgs::ImuConstPtr &m) {
+    gravity_.add_imu(m->header.stamp.toSec(),
+                     Eigen::Vector3d(m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z));
+  }
+
+  // Writes the map directory; returns a message, `ok` false on failure.
+  std::string save_map(const std::string &dir, bool *ok) {
+    PriorMap map = backend_->snapshot();
+    map.gravity = gravity_.result();
+    std::string err;
+    *ok = star_slam::save_map(dir, map, &err);
+    if (!*ok) return "map not saved: " + err;
+    const size_t n = backend_->write_map(dir + "/map.pcd", map_voxel_);
+    const double angle = std::acos(std::max(-1.0, std::min(1.0, map.gravity.down.dot(map.gravity.down_init)))) * 180 / M_PI;
+    std::ostringstream m;
+    m << "map with " << map.keyframes.size() << " keyframes, " << map.edges.size() << " edges, " << n
+      << " points in " << dir << "; ";
+    if (map.gravity.samples > 0)
+      m << "gravity from " << map.gravity.samples << " IMU samples, " << angle << " deg from FAST-LIO2's initial one";
+    else
+      m << "no IMU message seen: gravity unknown";
+    return m.str();
+  }
+
   std::string finish() {
+    if (loc_) {
+      loc_->finish(out_dir_);
+      if (rt_.is_open()) rt_.flush();
+      finished_ = true;
+      const LocStats st = loc_->stats();
+      std::ostringstream m;
+      m << poses_ << " scans, " << published_ << " poses in the map frame, " << st.keyframes << " keyframes, "
+        << st.accepted << " / " << st.tried << " matches accepted; state " << to_string(st.state)
+        << (out_dir_.empty() ? "; no out_dir, nothing written" : "; files in " + out_dir_);
+      ROS_INFO_STREAM("star_slam finished: " << m.str());
+      return m.str();
+    }
     backend_->finish(out_dir_);
     std::ostringstream m;
     m << poses_ << " scans, " << backend_->keyframes() << " keyframes, " << backend_->loops_accepted() << " loops";
     if (!out_dir_.empty()) {
       const size_t n = backend_->write_map(out_dir_ + "/map.pcd", map_voxel_);
       m << "; files and map.pcd (" << n << " points) in " << out_dir_;
+      if (!map_dir_.empty()) {
+        bool ok;
+        m << "; " << save_map(map_dir_, &ok);
+      }
     } else {
       m << "; no out_dir, nothing written";
     }
@@ -213,6 +481,22 @@ class Node {
     return true;
   }
 
+  bool onSaveMap(std_srvs::Trigger::Request &, std_srvs::Trigger::Response &r) {
+    if (loc_) {
+      r.success = false;
+      r.message = "localization mode: no map is built";
+    } else if (map_dir_.empty()) {
+      r.success = false;
+      r.message = "neither ~map_save_dir nor ~out_dir is set";
+    } else {
+      bool ok;
+      r.message = save_map(map_dir_, &ok);
+      r.success = ok;
+    }
+    ROS_INFO_STREAM("star_slam save_map: " << r.message);
+    return true;
+  }
+
   void onTimer(const ros::WallTimerEvent &) {
     const double now = ros::WallTime::now().toSec();
     while (!recent_.empty() && now - recent_.front().wall > kWindow) recent_.pop_front();
@@ -220,16 +504,33 @@ class Node {
     for (size_t i = 1; i < recent_.size(); ++i)
       step = std::max(step, std::sqrt(std::pow(recent_[i].x - recent_[i - 1].x, 2) + std::pow(recent_[i].y - recent_[i - 1].y, 2) +
                                       std::pow(recent_[i].z - recent_[i - 1].z, 2)));
-    const BackendStats b = backend_->stats();
     std::ostringstream s;
     s.setf(std::ios::fixed);
     s.precision(3);
+    if (loc_) {
+      const LocStats l = loc_->stats();
+      s << "{\"mode\": \"star\", \"localization\": true, \"loc_state\": \"" << to_string(l.state)
+        << "\", \"poses\": " << poses_ << ", \"published\": " << published_ << ", \"clouds\": " << clouds_
+        << ", \"rate_hz\": " << recent_.size() / kWindow << ", \"age_s\": ";
+      if (last_wall_ < 0) s << "null"; else s << now - last_wall_;
+      s << ", \"max_step_m\": " << step << ", \"keyframes\": " << l.keyframes << ", \"queue\": " << l.queue
+        << ", \"matches\": [" << l.accepted << ", " << l.tried << "], \"searches\": [" << l.found << ", "
+        << l.searches << "], \"lost\": " << l.lost << ", \"misses\": " << l.misses << ", \"last_match_age_s\": ";
+      if (l.last_match_stamp < 0) s << "null"; else s << last_stamp_ - l.last_match_stamp;
+      s << ", \"dist_since_match_m\": " << l.dist_since_match << ", \"last_correction_m\": " << l.last_correction
+        << ", \"pending_correction_m\": " << pending_correction_ << ", \"jumps\": " << jumps_
+        << ", \"constrained\": " << l.constrained << ", \"degenerate\": " << l.degenerate
+        << ", \"dist_since_full_match_m\": " << l.dist_since_full
+        << ", \"backend_ms\": " << l.last_ms << ", \"max_jump_m\": " << jump_ << ", \"resets\": " << resets_ << "}";
+    } else {
+    const BackendStats b = backend_->stats();
     s << "{\"mode\": \"star\", \"poses\": " << poses_ << ", \"clouds\": " << clouds_
       << ", \"rate_hz\": " << recent_.size() / kWindow << ", \"age_s\": ";
     if (last_wall_ < 0) s << "null"; else s << now - last_wall_;
     s << ", \"max_step_m\": " << step << ", \"keyframes\": " << b.keyframes << ", \"queue\": " << b.queue
       << ", \"loops\": " << b.loops << ", \"backend_ms\": " << b.last_ms << ", \"max_jump_m\": " << jump_
       << ", \"resets\": " << resets_ << "}";
+    }
     jump_ = 0;
     std_msgs::String msg;
     msg.data = s.str();
@@ -238,14 +539,29 @@ class Node {
 
   BackendParams prm_;
   std::unique_ptr<Backend> backend_;
+  LocalizerParams loc_prm_;
+  SmootherParams smooth_prm_;
+  CorrectionSmoother smoother_;
+  ros::Publisher pub_jump_;
+  double pending_correction_ = 0;
+  long jumps_ = 0;
+  std::shared_ptr<const PriorMap> map_;
+  std::unique_ptr<Localizer> loc_;
+  std::string map_load_dir_, map_frame_, odom_frame_;
+  Pose initial_ = Pose::Identity(), last_T_ = Pose::Identity();
+  bool have_T_ = false;
+  ros::Subscriber sub_initpose_;
+  long published_ = 0;
   message_filters::Subscriber<nav_msgs::Odometry> sub_odom_;
   message_filters::Subscriber<sensor_msgs::PointCloud2> sub_cloud_;
   message_filters::TimeSynchronizer<nav_msgs::Odometry, sensor_msgs::PointCloud2> sync_;
   ros::Publisher pub_odom_, pub_cloud_, pub_status_;
-  ros::ServiceServer srv_;
+  ros::Subscriber sub_imu_;
+  ros::ServiceServer srv_, srv_save_;
+  GravityEstimator gravity_;
   ros::WallTimer timer_;
   tf2_ros::TransformBroadcaster br_;
-  std::string world_, body_, out_dir_;
+  std::string world_, body_, out_dir_, map_dir_;
   bool publish_tf_ = true, record_realtime_ = false, finished_ = false, have_correction_ = false;
   double map_voxel_ = 0.1, last_stamp_ = -1e300, last_wall_ = -1, jump_ = 0;
   Pose correction_ = Pose::Identity();
@@ -260,8 +576,14 @@ class Node {
 int main(int argc, char **argv) {
   ros::init(argc, argv, "star_slam");
   ros::NodeHandle nh, pnh("~");
-  Node node(nh, pnh);
+  std::unique_ptr<Node> node;
+  try {
+    node.reset(new Node(nh, pnh));
+  } catch (const std::exception &e) {
+    ROS_FATAL_STREAM(e.what());
+    return 1;
+  }
   ros::spin();
-  node.shutdown();
+  node->shutdown();
   return 0;
 }

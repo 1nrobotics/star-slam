@@ -13,12 +13,17 @@
        global namespace.
        backend_config (star): the back end's parameters (configs/<dataset>/star_slam_*.yaml).
        out_dir (star): where finish writes the poses, keyframes, loops and map.pcd; empty: no
-       files. record_realtime (star): also write every published pose to out_dir. -->
+       files. record_realtime (star): also write every published pose to out_dir.
+       map_dir (star): localize in this saved map instead of mapping (docs/map_localization.md);
+       TF map_frame -> odom_frame -> body_frame, /star_slam/odometry in map_frame once localized. -->
   <arg name="mode"/>
   <arg name="config"/>
   <arg name="backend_config" default=""/>
   <arg name="out_dir" default=""/>
   <arg name="record_realtime" default="false"/>
+  <arg name="map_dir" default=""/>
+  <arg name="map_frame" default="map"/>
+  <arg name="odom_frame" default="odom"/>
   <arg name="world_frame" default="world"/>
   <arg name="body_frame" default="imu"/>
   <arg name="publish_tf" default="true"/>
@@ -46,6 +51,9 @@
       <param name="publish_tf" value="$(arg publish_tf)"/>
       <param name="out_dir" value="$(arg out_dir)"/>
       <param name="record_realtime" value="$(arg record_realtime)"/>
+      <param name="map_dir" value="$(arg map_dir)"/>
+      <param name="map_frame" value="$(arg map_frame)"/>
+      <param name="odom_frame" value="$(arg odom_frame)"/>
     </node>
   </group>
 

@@ -56,6 +56,24 @@ void PoseGraph::add_fixed(int id, const Pose &pose) {
   d.n++;
 }
 
+void PoseGraph::add_start(int id, const Pose &initial) {
+  auto &d = *impl_;
+  d.new_values.insert(id, to_gtsam(initial));
+  d.n++;
+}
+
+void PoseGraph::add_prior(int id, const Pose &pose, double sigma_rot, double sigma_trans) {
+  // Plain Gaussian, as for loops (add_loop): wrong matches are kept out by the checks.
+  impl_->new_factors.add(gtsam::PriorFactor<gtsam::Pose3>(id, to_gtsam(pose), sigmas(sigma_rot, sigma_trans)));
+}
+
+void PoseGraph::add_prior(int id, const Pose &pose, const Eigen::Matrix<double, 6, 6> &covariance, double huber_k) {
+  gtsam::SharedNoiseModel noise = gtsam::noiseModel::Gaussian::Covariance(covariance);
+  if (huber_k > 0)
+    noise = gtsam::noiseModel::Robust::Create(gtsam::noiseModel::mEstimator::Huber::Create(huber_k), noise);
+  impl_->new_factors.add(gtsam::PriorFactor<gtsam::Pose3>(id, to_gtsam(pose), noise));
+}
+
 void PoseGraph::add_loop(int from, int to, const Pose &from_T_to) {
   auto &d = *impl_;
   // Plain Gaussian. A robust kernel (Cauchy, as LIO-SAM uses) gives a loop that disagrees with

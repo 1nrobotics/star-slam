@@ -117,6 +117,16 @@ star_slam:
         probation_misses: 3        # [star]    this many. Not later: right poses have had 5-10 in a row
         lost_sigma: 0.5            # [star] m; ... or the position's largest sigma above this. The limit from which a
                                    #        pose counts as wrong in the evaluation (docs/map_localization.md, section 6)
+        shifted_matches: 3         # [star] ... or this many matches in a row that are good and agree (confirm_*), but
+                                   #        correct more than a match may: FAST-LIO2 has jumped
+        # Interrupted input (docs/localization_lifecycle_plan.md): `stale` until it is known where the robot is.
+        max_scan_gap: 0.5          # [star] s (5 scans) without a scan from FAST-LIO2; wall clock, and sensor time
+        max_imu_gap: 0.3           # [star] s; FAST-LIO2 integrates a gap in one step. 0.2 s had no effect on the smoke
+                                   #        clip, 0.5 s threw it off by 0.6-1.3 m
+        resume_max_gap: 10         # [star] s; up to this, found again near the last pose needs no confirm_path
+        max_speed: 1.5             # [star] m/s of the robot, how far it can have gone meanwhile. PROVISIONAL: not
+                                   #        given for our robot
+        max_turn_deg: 90           # [star] deg/s, likewise
         # How the covariance grows between matches (loc_covariance.h, docs/degeneracy_plan.md). All chosen by
         # reasoning, none fitted to a run.
         growth_accel: 0.05         # [star] m/s^2 along directions the last match does not hold (IMU prediction only):

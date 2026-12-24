@@ -33,7 +33,10 @@
 //      ~correction_jump geometry_msgs/TransformStamped  the correction was changed in one step by
 //                                      more than the smoother's limits: new_T_old in ~map_frame
 //                                      (correction_smoother.h); smaller changes fade in
+//      ~status also at once when loc_state changes
 //      ~finish writes scan_poses.txt, keyframes.txt, matches.txt (and realtime_poses.txt) to out_dir
+// in   the IMU and the lidar topic (common/lid_topic; only when its messages arrive) to notice that
+//      the input stops or is interrupted (input_watch.h)
 //
 // When the input stamps go backwards (a bag started again, FAST-LIO2 restarted) the back end
 // starts from scratch: its world frame is then that of the new input. Counted in `resets`.
@@ -58,11 +61,13 @@
 #include <std_msgs/String.h>
 #include <std_srvs/Trigger.h>
 #include <tf2_ros/transform_broadcaster.h>
+#include <topic_tools/shape_shifter.h>
 
 #include <sensor_msgs/Imu.h>
 
 #include "star_slam/backend.h"
 #include "star_slam/correction_smoother.h"
+#include "star_slam/input_watch.h"
 #include "star_slam/localizer.h"
 #include "star_slam/map_io.h"
 
@@ -167,6 +172,11 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/probation_path", p.probation_path, p.probation_path);
   pnh.param("localization/probation_misses", p.probation_misses, p.probation_misses);
   pnh.param("localization/lost_sigma", p.lost_sigma, p.lost_sigma);
+  pnh.param("localization/shifted_matches", p.shifted_matches, p.shifted_matches);
+  pnh.param("localization/max_scan_gap", p.max_scan_gap, p.max_scan_gap);
+  pnh.param("localization/max_speed", p.max_speed, p.max_speed);
+  pnh.param("localization/max_turn_deg", p.max_turn_deg, p.max_turn_deg);
+  pnh.param("localization/resume_max_gap", p.resume_max_gap, p.resume_max_gap);
   pnh.param("localization/growth_accel", p.growth.accel, p.growth.accel);
   pnh.param("localization/growth_gyro_deg", p.growth.gyro_deg, p.growth.gyro_deg);
   pnh.param("localization/growth_per_m", p.growth.drift_per_m, p.growth.drift_per_m);
@@ -227,6 +237,13 @@ class Node {
                           : loc_prm_.global_search ? "the whole map (no ~localization/init_pose given)"
                                                    : "around the map's first keyframe")
                       << "; /initialpose (in " << map_frame_ << "): around that pose only");
+      double max_imu_gap = 0.3;
+      pnh.param("localization/max_imu_gap", max_imu_gap, max_imu_gap);
+      watch_ = InputWatch(loc_prm_.max_scan_gap, max_imu_gap, steady());
+      sub_lidar_ = nh.subscribe<topic_tools::ShapeShifter>(
+          pnh.param<std::string>("lidar_topic", nh.param<std::string>("common/lid_topic", "/livox/lidar")), 10,
+          [this](const topic_tools::ShapeShifter::ConstPtr &) { watch_.on_lidar(steady()); });
+      watch_timer_ = nh.createWallTimer(ros::WallDuration(0.1), &Node::onWatch, this);
     }
     pnh.param<std::string>("body_frame", body_, "imu");
     pnh.param("publish_tf", publish_tf_, true);
@@ -242,7 +259,7 @@ class Node {
     }
     pub_odom_ = pnh.advertise<nav_msgs::Odometry>("odometry", 100);
     pub_cloud_ = pnh.advertise<sensor_msgs::PointCloud2>("cloud_registered", 10);
-    pub_status_ = pnh.advertise<std_msgs::String>("status", 1);
+    pub_status_ = pnh.advertise<std_msgs::String>("status", 10);
     srv_ = pnh.advertiseService("finish", &Node::onFinish, this);
     srv_save_ = pnh.advertiseService("save_map", &Node::onSaveMap, this);
     timer_ = nh.createWallTimer(ros::WallDuration(1.0), &Node::onTimer, this);
@@ -262,6 +279,8 @@ class Node {
   };
   static constexpr double kWindow = 2.0;  // s, for rate_hz and max_step_m
 
+  static double steady() { return ros::SteadyTime::now().toSec(); }
+
   void onScan(const nav_msgs::OdometryConstPtr &odom, const sensor_msgs::PointCloud2ConstPtr &msg) {
     const double stamp = odom->header.stamp.toSec();
     if (stamp < last_stamp_) {
@@ -273,6 +292,7 @@ class Node {
         smoother_ = CorrectionSmoother(smooth_prm_);
         have_correction_ = false;
         pending_correction_ = 0;
+        odometry_jumps_ = 0;
       } else {
         backend_.reset();  // joins the worker before the new one starts
         backend_.reset(new Backend(prm_));
@@ -363,11 +383,20 @@ class Node {
                  const Cloud::Ptr &cloud, const Pose &T, double stamp) {
     gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
     loc_->set_odom_gravity(gravity_.result().best());
+    watch_.on_scan(steady());
+    const Pose before = last_T_;
     last_T_ = T;
     have_T_ = true;
     Pose C;
     Eigen::Matrix<double, 6, 6> cov = Eigen::Matrix<double, 6, 6>::Zero();
     const bool localized = loc_->add_scan(stamp, T, cloud, &C, &cov);  // C: the pose graph's
+    publish_change();
+    const int odometry_jumps = loc_->stats().odometry_jumps;
+    if (odometry_jumps != odometry_jumps_) {
+      odometry_jumps_ = odometry_jumps;
+      smoother_.odometry_jumped(before, T);
+      have_correction_ = false;
+    }
     const Pose G = C * T;
     if (publish_tf_) send_tf(odom->header.stamp, odom_frame_, body_, T);
     ++poses_;
@@ -449,6 +478,24 @@ class Node {
   void onImu(const sensor_msgs::ImuConstPtr &m) {
     gravity_.add_imu(m->header.stamp.toSec(),
                      Eigen::Vector3d(m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z));
+    if (!loc_) return;
+    const InputWatch::Jump j = watch_.on_imu(m->header.stamp.toSec(), steady());
+    if (j.why == LocReason::none) return;
+    ROS_WARN_STREAM("star_slam: " << to_string(j.why) << " after " << std::fixed << j.from << ", " << j.gap
+                    << " s without measurements: FAST-LIO2's pose is not trusted any more");
+    loc_->odometry_jumped(j.from, j.gap, j.why);
+    publish_change();
+  }
+
+  void onWatch(const ros::WallTimerEvent &) {
+    const LocReason why = watch_.no_input(steady());
+    if (why != LocReason::none) loc_->input_stopped(why);
+    publish_change();
+  }
+
+  void publish_change() {
+    const LocStats l = loc_->stats();
+    if (l.state != shown_state_ || l.reason != shown_reason_) publish_status();
   }
 
   // Writes the map directory; returns a message, `ok` false on failure.
@@ -478,7 +525,8 @@ class Node {
       const LocStats st = loc_->stats();
       std::ostringstream m;
       m << poses_ << " scans, " << published_ << " poses in the map frame, " << st.keyframes << " keyframes, "
-        << st.accepted << " / " << st.tried << " matches accepted; state " << to_string(st.state)
+        << st.accepted << " / " << st.tried << " matches accepted; state "
+        << to_string(st.last_state)  // the input has ended
         << (out_dir_.empty() ? "; no out_dir, nothing written" : "; files in " + out_dir_);
       ROS_INFO_STREAM("star_slam finished: " << m.str());
       return m.str();
@@ -524,7 +572,9 @@ class Node {
     return true;
   }
 
-  void onTimer(const ros::WallTimerEvent &) {
+  void onTimer(const ros::WallTimerEvent &) { publish_status(); }
+
+  void publish_status() {
     const double now = ros::WallTime::now().toSec();
     while (!recent_.empty() && now - recent_.front().wall > kWindow) recent_.pop_front();
     double step = 0;
@@ -536,11 +586,13 @@ class Node {
     s.precision(3);
     if (loc_) {
       const LocStats l = loc_->stats();
+      shown_state_ = l.state;
+      shown_reason_ = l.reason;
       if (l.guided && l.confirm_left < 0 && l.guess_searches >= 5)
         ROS_WARN_STREAM_THROTTLE(10, "star_slam: nothing fits within " << loc_prm_.search_radius << " m of the given pose after "
                                  << l.guess_searches << " searches; give another one on /initialpose");
       s << "{\"mode\": \"star\", \"localization\": true, \"loc_state\": \"" << to_string(l.state)
-        << "\", \"poses\": " << poses_ << ", \"published\": " << published_ << ", \"clouds\": " << clouds_
+        << "\", \"reason\": \"" << to_string(l.reason) << "\", \"poses\": " << poses_ << ", \"published\": " << published_ << ", \"clouds\": " << clouds_
         << ", \"rate_hz\": " << recent_.size() / kWindow << ", \"age_s\": ";
       if (last_wall_ < 0) s << "null"; else s << now - last_wall_;
       s << ", \"max_step_m\": " << step << ", \"keyframes\": " << l.keyframes << ", \"queue\": " << l.queue
@@ -586,7 +638,12 @@ class Node {
   bool initial_given_ = false;
   Pose initial_ = Pose::Identity(), last_T_ = Pose::Identity();
   bool have_T_ = false;
-  ros::Subscriber sub_initpose_;
+  ros::Subscriber sub_initpose_, sub_lidar_;
+  InputWatch watch_;
+  ros::WallTimer watch_timer_;
+  LocState shown_state_ = LocState::searching;  // in the last status
+  LocReason shown_reason_ = LocReason::none;
+  int odometry_jumps_ = 0;
   long published_ = 0;
   message_filters::Subscriber<nav_msgs::Odometry> sub_odom_;
   message_filters::Subscriber<sensor_msgs::PointCloud2> sub_cloud_;

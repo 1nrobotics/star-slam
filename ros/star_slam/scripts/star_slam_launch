@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""roslaunch star_slam star_slam.launch, with an exit code that says how it ended.
+
+    rosrun star_slam star_slam_launch mode:=star config:=... [the other arguments of the launch file]
+
+roslaunch exits with 0 also when a required node has crashed, so whatever started it (systemd, a
+script) cannot tell a crash from a normal stop. This starts the same launch file through roslaunch's
+Python interface and exits with
+    0   stopped from outside (Ctrl-C, SIGTERM); slam mode: also when Voxel-SLAM ended after
+        /star_slam/finish
+    1   the launch file could not be started
+    3   a node ended by itself; the last line of the output says which one and its exit code
+"""
+import sys
+
+import roslaunch
+import rospkg
+
+NODE_ENDED = 3
+
+
+class Ended(roslaunch.pmon.ProcessListener):
+    def __init__(self):
+        self.nodes = []
+
+    def process_died(self, process_name, exit_code):
+        self.nodes.append((process_name, exit_code))
+
+
+def main():
+    argv = sys.argv[1:]
+    ended = Ended()
+    parent = None
+    try:
+        launch_file = roslaunch.rlutil.resolve_launch_arguments(["star_slam", "star_slam.launch"])[0]
+        uuid = roslaunch.rlutil.get_or_generate_uuid(None, False)
+        roslaunch.configure_logging(uuid)
+        parent = roslaunch.parent.ROSLaunchParent(uuid, [(launch_file, argv)])
+        # The monitor is started here because start() adds listeners only after the nodes run: too
+        # late for a node that ends at once.
+        roslaunch.pmon._init_signal_handlers()
+        parent.pm = roslaunch.pmon.start_process_monitor()
+        parent.pm.add_process_listener(ended)
+        parent.start()
+        parent.spin()
+    except (roslaunch.RLException, rospkg.ResourceNotFound, ValueError) as e:
+        print(f"star_slam_launch: {e}", file=sys.stderr, flush=True)
+        return 1
+    finally:
+        if parent is not None:
+            parent.shutdown()
+    # Voxel-SLAM ends its process after /star_slam/finish; that is its normal end.
+    nodes = [(n, c) for n, c in ended.nodes if not (n.startswith("voxelslam") and c == 0)]
+    if not nodes:
+        return 0
+    name, code = nodes[0]
+    print(f"star_slam_launch: node ended by itself: {name}, exit code {code}", flush=True)
+    return NODE_ENDED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

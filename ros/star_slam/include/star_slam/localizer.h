@@ -84,13 +84,35 @@ struct LocalizerParams {
   int probation_misses = 3;          // this many
   GrowthParams growth;               // ... or when the position's largest sigma (loc_covariance.h)
   double lost_sigma = 0.5;           // [m] passes this: degenerate for too long
+  // ... or when this many keyframes in a row fit well, hold every direction and agree with each other
+  // (confirm_*), but only further from the prediction than a match may correct: FAST-LIO2 has jumped.
+  int shifted_matches = 3;
+
+  // Interruptions (docs/localization_lifecycle_plan.md, first part). No scan for longer than
+  // `max_scan_gap`: FAST-LIO2 went on with the IMU alone, so the next keyframe must match first, with
+  // the checks of a confirmation; `probation_misses` without that: lost.
+  double max_scan_gap = 0.5;         // [s]
+  // After odometry_jumped() the last pose before is only known up to what the robot can have moved
+  // meanwhile. A place found around it needs no `confirm_path` when all this took no longer than
+  // `resume_max_gap` and FAST-LIO2 has gone at most `search_radius` since.
+  double max_speed = 1.5;            // [m/s]
+  double max_turn_deg = 90;          // [deg/s] for the covariance only
+  double resume_max_gap = 10;        // [s]
 };
 
-enum class LocState { searching, localized, lost };
+// stale: no new data, or FAST-LIO2's pose cannot be trusted; the last pose may no longer be right.
+enum class LocState { searching, localized, lost, stale };
 const char *to_string(LocState s);
+// Why the state is not `localized` any more.
+enum class LocReason { none, no_lidar, no_imu, no_odometry, imu_gap, time_jump, misses, shifted, sigma };
+const char *to_string(LocReason r);
 
 struct LocStats {
   LocState state = LocState::searching;
+  LocReason reason = LocReason::none;
+  LocState last_state = LocState::searching;  // while the input is interrupted: the state before
+  int interruptions = 0;             // of the scans or of FAST-LIO2's odometry ...
+  int odometry_jumps = 0;            // ... the latter
   int keyframes = 0, queue = 0;
   int tried = 0, accepted = 0;
   int searches = 0, found = 0;       // searches run, and those that found a candidate
@@ -123,6 +145,12 @@ class Localizer {
   void set_odom_gravity(const Eigen::Vector3d &down);
   // A new guess (e.g. /initialpose): map_T_odom. Goes to `searching` around it.
   void set_guess(const Pose &map_T_odom);
+  // No input at the moment: `stale` until the next scan.
+  void input_stopped(LocReason why);
+  // FAST-LIO2's pose is not continuous over sensor time `from` (it integrates an IMU gap in one
+  // step); `gap` = how long the robot was not observed. `stale` until the first scan after `from`,
+  // which then goes on from the last pose before, as `lost`.
+  void odometry_jumped(double from, double gap, LocReason why);
   ~Localizer();
 
   // Blocks until every keyframe so far is processed (offline tools and tests).
@@ -157,13 +185,14 @@ class Localizer {
     bool in_graph = false;
     Pose map = Pose::Identity();
     double path = 0;    // FAST-LIO2 path length from the first keyframe [m]
+    int segment = 0, odom_id = 0;  // as segment_ and odom_id_ when it was made
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };
   // Why a registration was not used (matches.txt).
-  enum Reject { kUsed = 0, kRegistration, kFreeSpace, kDegenerate, kBoundary, kAmbiguous, kConfirm, kStale, kPrediction };
+  enum Reject { kUsed = 0, kRegistration, kFreeSpace, kDegenerate, kBoundary, kAmbiguous, kConfirm, kStale, kPrediction, kShifted };
   struct MatchLog {
     int kf, anchor, targets;
-    char kind;          // 't' tracking, 's' search (best refined candidate), 'c' confirmation
+    char kind;          // 't' tracking, 's' search (best refined candidate), 'c' confirmation, 'r' first after an interruption
     double wall_ms;
     Pose guess;         // anchor_T_body from the prediction
     LoopResult r;
@@ -181,7 +210,14 @@ class Localizer {
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };
 
-  void close_group();   // caller holds mu_
+  void close_group();   // caller holds mu_, also for the next seven
+  void drop_group();
+  LocState reported() const;
+  double path_at(const Pose &odom) const;
+  bool resuming(double path) const;
+  void set_lost(LocReason why, double path);
+  void scans_interrupted(double gap);
+  void odometry_interrupted(const Pose &odom);
   void worker();
   void process(int k);
   Cloud::Ptr source_cloud(int k) const;  // caller holds mu_
@@ -203,14 +239,15 @@ class Localizer {
   };
   bool agrees(const Gate &gate, const Pose &found) const;
   // Search for keyframe k: with `nearby` around `center` (map_T_body), then, with `whole_map`,
-  // everywhere; true and map_T_body if found.
+  // everywhere; true and map_T_body if found, `near`: in the first of the two.
   bool search(int k, const Cloud::Ptr &src, const Pose &center, double radius, bool nearby, bool whole_map,
-              const Gate &gate, Pose *found, MatchLog *best);
+              const Gate &gate, Pose *found, MatchLog *best, bool *near);
   // One of the two (radius <= 0: whole map). `ambiguous`: more than one place fits.
   bool search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3d &R, const Eigen::Vector3d &center,
                      double radius, const Gate &gate, Pose *found, MatchLog *best, bool *ambiguous);
   // `apart`: found again so far from the prediction that FAST-LIO2's path does not lead there; the
-  // graph goes on from the measured pose without an edge to the keyframe before. Caller holds mu_.
+  // graph goes on from the measured pose without an edge to the keyframe before. The same after an
+  // interruption, where keyframes before the next match stay out of the graph. Caller holds mu_.
   void add_to_graph(int k, const Pose &odom, const Pose *measured, const MatchLog &log, bool apart);
 
   LocalizerParams prm_;
@@ -258,6 +295,24 @@ class Localizer {
   std::vector<Sigma> sigmas_;          // at add_scan
   LocCovariance cov_;
   int epoch_ = 0;                      // counts state changes made outside the worker
+  LocReason reason_ = LocReason::none;
+  int last_match_kf_ = -1;
+  // Interruptions.
+  LocReason stopped_ = LocReason::none;  // input_stopped, until the next scan
+  struct Jump {
+    LocReason why = LocReason::none;     // odometry_jumped, until a scan after `from`
+    double from = 0, gap = 0;
+  };
+  Jump jump_;
+  int segment_ = 0;                    // counts interruptions: clouds and graph edges do not reach across
+  int odom_id_ = 0;                    // counts the jumps of FAST-LIO2's odometry
+  Pose path_odom_ = Pose::Identity();  // where path_from_ was reached: the last keyframe or jump
+  double path_from_ = 0;
+  double gap_trans_ = 0, gap_rot_ = 0; // [m], [rad] sigmas from the interruptions since the last match
+  bool resume_ = false;                // lost by a jump of the odometry only, `localized` before
+  double resume_gap_ = 0, resume_path_ = 0;
+  int shifted_ = 0;                    // matches in a row that agree on `shifted_map_T_odom_`
+  Pose shifted_map_T_odom_ = Pose::Identity();
   std::thread thread_;
 };
 

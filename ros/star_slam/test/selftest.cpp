@@ -3,10 +3,12 @@
 // `star_slam_selftest extended` runs the longer regression tests of the localizer instead (not at
 // build time): many random seeds, and known failures, which are reported as such as long as they
 // are there and fail the test once they are gone (then the documents need an update).
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
 #include <random>
+#include <thread>
 
 #include <pcl/common/transforms.h>
 #include <pcl/io/pcd_io.h>
@@ -16,6 +18,7 @@
 #include "star_slam/bbs.h"
 #include "star_slam/correction_smoother.h"
 #include "star_slam/loc_covariance.h"
+#include "star_slam/input_watch.h"
 #include "star_slam/localizer.h"
 #include "star_slam/match_check.h"
 #include "star_slam/loop_closer.h"
@@ -913,6 +916,158 @@ static void test_false_localization(bool extended) {
         "covered: lost after %.1f m soon after localizing, after %.1f m later on", 0.1 * (f.lost - 20), 0.1 * (g.lost - 20));
 }
 
+// Interrupted input (docs/localization_lifecycle_plan.md, first part).
+static void test_interruptions() {
+  {
+    InputWatch w(0.5, 0.3, 100);
+    CHECK(w.no_input(100.4) == LocReason::none && w.no_input(100.6) == LocReason::no_imu, "nothing arrives: %s after 0.5 s",
+          to_string(w.no_input(100.6)));
+    w.on_imu(7, 101);
+    const LocReason a = w.no_input(101);
+    w.on_lidar(101);
+    const LocReason b = w.no_input(101);
+    w.on_scan(101);
+    CHECK(a == LocReason::no_lidar && b == LocReason::no_odometry && w.no_input(101.2) == LocReason::none,
+          "without scans: %s, then %s", to_string(a), to_string(b));
+    const InputWatch::Jump ok = w.on_imu(7.2, 101.2), gap = w.on_imu(8.2, 102.2);
+    CHECK(ok.why == LocReason::none && gap.why == LocReason::imu_gap && gap.from == 7.2 && std::fabs(gap.gap - 1) < 1e-9,
+          "an IMU gap of %.1f s", gap.gap);
+    const InputWatch::Jump late = w.on_imu(8.205, 105), old = w.on_imu(8.1, 105);  // late or out of order only
+    const InputWatch::Jump ahead = w.on_imu(1008, 105.1), back = w.on_imu(9, 105.2), next = w.on_imu(9.1, 105.3);
+    CHECK(late.why == LocReason::none && old.why == LocReason::none && ahead.why == LocReason::time_jump && ahead.from == 8.205 &&
+              ahead.gap < 0.2 && back.why == LocReason::time_jump && next.why == LocReason::none,
+          "stamps 1000 s ahead and back again: %s, %s", to_string(ahead.why), to_string(back.why));
+    const InputWatch::Jump pause = w.on_imu(39.1, 135.3);
+    CHECK(pause.why == LocReason::imu_gap && std::fabs(pause.gap - 30) < 1e-9, "30 s without IMU: a gap, no jump of the clock");
+  }
+  // The room with a block in one corner, as in test_false_localization.
+  auto scan = [&](const Pose &T, int n) {
+    std::uniform_real_distribution<double> uni(0, 1);
+    Cloud::Ptr c = room_scan(T, n, 0.01);
+    for (int i = 0; i < n / 4; i++) {
+      const double a = 4 * uni(rng), b = uni(rng);
+      const Eigen::Vector3d p = i % 3 == 0 ? Eigen::Vector3d(a, 4, b) : i % 3 == 1 ? Eigen::Vector3d(4, 4 + a, b)
+                                                                                  : Eigen::Vector3d(a, 4 + 4 * b, 1);
+      const Eigen::Vector3d q = T.inverse() * p;
+      c->push_back(pcl::PointXYZ(q.x(), q.y(), q.z()));
+    }
+    return c;
+  };
+  auto map = std::make_shared<PriorMap>();
+  for (double x = 2; x <= 10; x += 1) {
+    MapKeyframe k;
+    k.id = map->keyframes.size();
+    k.pose = pose(x, 2.5, 1.2, 0);
+    k.cloud = scan(k.pose, 20000);
+    map->keyframes.push_back(k);
+  }
+  LocalizerParams prm;
+  prm.scans_per_keyframe = 2;
+  prm.probation_path = 1;
+  const Pose map_T_odom = pose(1.5, -0.5, 0.1, 30), start = pose(1.5, 2.5, 1.2, 0);
+  // Drives 1 m/s for 3 s, then something happens for `gap` s and it stands for 4 s more. `jump`: the
+  // odometry is off by that much then, in the body frame. States by scan after the gap.
+  struct Run {
+    LocState before, during;
+    std::vector<LocState> after;
+    LocStats st;
+    double err;
+    int localized() const {
+      for (size_t i = 0; i < after.size(); i++)
+        if (after[i] == LocState::localized) return i;
+      return -1;
+    }
+  };
+  auto run = [&](const LocalizerParams &p, double gap, LocReason why, const Pose &jump, double speed = 1) {
+    Localizer loc(p, map, start);
+    Run r;
+    Pose est, T, O;
+    for (int i = 0; i < 30; i++) {
+      T = pose(1.5 + 0.1 * i, 2.5, 1.2, 0);
+      loc.add_scan(0.1 * i, map_T_odom.inverse() * T, scan(T, 6000), &est);
+      loc.wait_idle();
+    }
+    r.before = loc.stats().state;
+    if (why == LocReason::imu_gap)
+      loc.odometry_jumped(2.9, gap, why);
+    else if (why != LocReason::none)
+      loc.input_stopped(why);
+    r.during = loc.stats().state;
+    T = T * pose(std::min(3.0, speed * gap), 0, 0, 0);
+    O = map_T_odom.inverse() * T * jump;
+    for (int i = 0; i < 40; i++) {
+      loc.add_scan(2.9 + gap + 0.1 * (i + 1), O, scan(T, 6000), &est);
+      loc.wait_idle();
+      r.after.push_back(loc.stats().state);
+    }
+    r.st = loc.stats();
+    r.err = ((est * O).translation() - T.translation()).norm();
+    return r;
+  };
+  const Pose none = Pose::Identity(), off = pose(3, -2, 0.3, 70);
+  const Run a = run(prm, 0, LocReason::no_odometry, none);
+  CHECK(a.before == LocState::localized && a.during == LocState::stale && a.localized() == 0 && a.st.interruptions == 0,
+        "scans late, none missing: %s, then localized with the next one", to_string(a.during));
+  const Run b = run(prm, 3, LocReason::no_lidar, none);
+  CHECK(b.during == LocState::stale && b.after[0] == LocState::stale && b.localized() > 0 && b.localized() < 4 && b.st.lost == 0 &&
+            b.err < 0.05,
+        "3 s without lidar: stale, localized again after %d scans with one match, error %.3f m", b.localized() + 1, b.err);
+  // FAST-LIO2 1.5 m and 40 deg off after the gap: not taken, and not found near the last pose only.
+  const Run c = run(prm, 3, LocReason::no_lidar, pose(1.5, 0, 0, 40));
+  CHECK(c.after[0] == LocState::stale && c.st.lost == 1 && c.localized() < 0, "the same, 40 deg off afterwards: %s",
+        to_string(c.st.state));
+  const Run d = run(prm, 1, LocReason::imu_gap, off);
+  CHECK(d.during == LocState::stale && d.after[0] == LocState::lost && d.localized() > 0 && d.localized() < 12 && d.st.lost == 1 &&
+            d.err < 0.05,
+        "1 s without IMU, 3.6 m and 70 deg off: lost, found again standing after %d scans, error %.3f m", d.localized() + 1, d.err);
+  const Run e = run(prm, 12, LocReason::imu_gap, off, 0.2);
+  CHECK(e.after[0] == LocState::lost && e.st.found > 0 && e.localized() < 0, "12 s without: found (%d times), not localized standing",
+        e.st.found);
+  LocalizerParams fresh = prm;
+  fresh.probation_path = 15;
+  const Run f = run(fresh, 1, LocReason::imu_gap, off);
+  CHECK(f.after[0] == LocState::lost && f.st.found > 0 && f.localized() < 0, "1 s, soon after localizing: not localized standing");
+  // Not noticed by anybody: the matches are good, but correct the prediction by 13 deg.
+  {
+    LocalizerParams shorter = prm;
+    shorter.confirm_path = 2;  // the room is not longer
+    Localizer loc(shorter, map, start);
+    Pose est;
+    int lost = -1, shifted = 0;
+    double err = 0;
+    for (int i = 0; i < 90; i++) {
+      const Pose T = pose(1.5 + 0.1 * i, 2.5, 1.2, 0), J = pose(4.5, 2.5, 1.2, 13) * pose(4.5, 2.5, 1.2, 0).inverse();
+      const Pose O = map_T_odom.inverse() * (i < 30 ? T : Pose(J * T));
+      loc.add_scan(0.1 * i, O, scan(T, 6000), &est);
+      loc.wait_idle();
+      const LocStats st = loc.stats();
+      if (st.state == LocState::lost && lost < 0) lost = i, shifted = st.reason == LocReason::shifted;
+      err = ((est * O).translation() - T.translation()).norm();
+    }
+    CHECK(lost > 30 && lost < 40 && shifted && loc.stats().state == LocState::localized && err < 0.05,
+          "13 deg off, unnoticed: lost after %d scans, found again, error %.3f m", lost - 29, err);
+  }
+  // Registrations slower than the keyframes: lost by the keyframes that came in, not by those processed.
+  {
+    Cloud::Ptr cover(new Cloud);
+    for (int i = 0; i < 6000; i++) {
+      const Eigen::Vector3f p = Eigen::Vector3f::Random().normalized() * 2.f;
+      cover->push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+    }
+    Localizer loc(prm, map, start);
+    Pose est;
+    for (int i = 0; i < 60; i++) {
+      const Pose T = pose(1.5 + 0.1 * i, 2.5, 1.2, 0);
+      loc.add_scan(0.1 * i, map_T_odom.inverse() * T, i < 30 ? scan(T, 6000) : cover, &est);
+      if (i < 30) loc.wait_idle();
+    }
+    LocStats st;
+    for (int i = 0; i < 5000 && (st = loc.stats()).state != LocState::lost; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(st.state == LocState::lost && st.misses < prm.lost_after, "covered, keyframes waiting: lost after %d misses, %d waiting",
+          st.misses, st.queue);
+  }
+}
+
 // A map of another place under many random seeds (test_localizer has one): before the rules of
 // docs/false_localization_plan.md 6 of 20 accepted a wrong pose.
 static void test_other_place() {
@@ -967,6 +1122,7 @@ int main(int argc, char **argv) {
   test_bbs();
   test_localizer();
   test_false_localization(false);
+  test_interruptions();
   test_loc_covariance();
   printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);
   return failures ? 1 : 0;

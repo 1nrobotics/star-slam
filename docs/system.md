@@ -165,7 +165,7 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 | 启动 | `roslaunch star_slam star_slam.launch mode:=star …`；离线 `star run star --seq <序列>`、实时 `star live star`，都走这个 launch。`star run star_slam --replay <run>` 只在一份录下来的 FAST-LIO2 输出上跑后端（开发用） |
 | 耦合 | 单向。后端不修正 FAST-LIO2 的地图，FAST-LIO2 的漂移只能事后在位姿上补 |
 | BALM2 的用法 | 只包含 `bavoxel.hpp` 和 `tools.hpp`（一个编译单元），用它的体素划分、代价和 Hessian；LM 循环是自己写的，因为上游的优化函数在平面不够时直接 `exit(0)`，并且不释放八叉树 |
-| 自检 | `star_slam_selftest`（合成数据），镜像构建时运行，不过就构建失败。`star_slam_selftest extended` 是更长的定位回归测试，手动跑 |
+| 自检 | `star_slam_selftest`（合成数据），镜像构建时运行，不过就构建失败。`star_slam_selftest extended` 是更长的定位回归测试，手动跑。`star faults` 在 smoke 片段上制造传感器断流、时间戳跳变和崩溃，检查定位状态有没有误报（[localization_lifecycle_plan.md](localization_lifecycle_plan.md)） |
 | 许可证 | GPL-2.0（链接了 BALM） |
 | 局部 BA 为什么关着 | 它用最近几十米的点、不带 IMU，重估 FAST-LIO2 已经估过的位姿，结果不好于 FAST-LIO2（[results/star_slam.md](results/star_slam.md) 第 3a 节）。Voxel-SLAM 的做法和差别见 [voxel_slam_odometry.md](voxel_slam_odometry.md) |
 | 限制 | 回环靠位姿邻近找候选：漂移超过搜索半径（3 m）就找不到。能存地图、能在存好的地图里定位（[map_localization.md](map_localization.md)），但定位时不更新地图，也不能把两次建图接成一张 |

@@ -271,3 +271,16 @@
 - 定位生命周期：故障试验和方案在 [localization_lifecycle_plan.md](localization_lifecycle_plan.md)，已确认，先做第一批（不再误报），还没有写代码。机器人的最大速度暂用 1.5 m/s，等用户给
   - 机器人在动时 IMU 断 1 s 以内，最后都能重新定位上，但要认错 5–29 s；断 2 s 以上，5 次都没有恢复。停着时断 3 s 没有影响
   - 更正：重负载下测到的「断 1 s 不能恢复」不成立
+
+## 2026-12-25
+
+- 定位生命周期第一批（不再误报）做完，分支 `feature/no-false-localized`，见 [localization_lifecycle_plan.md](localization_lifecycle_plan.md) 第 6 节，结果在 [results/map_localization.md](results/map_localization.md) D5
+  - 新状态 `stale`，`status` 写明原因；IMU 断开或时间戳跳变后马上不报 `localized`；进程意外退出时 launch 返回 3
+  - 故障试验做成 `star faults`，33 个场景过 31 个，误报时间都是 0 s（改之前断 0.5–5 s 误报 5–29 s）
+  - 正常的 1 倍速运行、离线冷启动没有变差，建图重放的最终结果逐字节相同
+  - **更正**：「IMU 断 1 s 以内都能自己恢复」不对。8 个位置里有 2 个约半分钟后跑飞，所以不重启的上限从计划的 1 s 改成 0.6 s
+- 没解决的：
+  - IMU 断开超过 0.6 s 或时间戳跳变后要人重启 launch，等第二批的自动重启
+  - 雷达断 10 s 的 3 个位置里，有 2 个恢复慢或到片段结束没有恢复（没有误报）
+  - 故障试验都在同一个手持片段上，每个 1 次；真机没有测；机器人的最大速度还没有给，暂用 1.5 m/s
+  - 从代码看，建图时 IMU 断开也会收到 FAST-LIO2 重复发布的扫描，没有测

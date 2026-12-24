@@ -29,6 +29,14 @@ docker run --rm star-slam:dev rosrun star_slam star_slam_selftest extended
 
 它在 20 个随机种子的「别处的地图」里搜索，都不该接受；另有一条 `known issue`（人给的初值错 9 m 会定在错的地方），是已知的失败，不算不通过。打印 `GONE` 表示它不再出现，去改 [docs/false_localization_plan.md](../../docs/false_localization_plan.md) 第 8.3 节。
 
+改了定位的状态逻辑（`localizer.cpp`、`input_watch.h`、`star_slam_node.cpp`）或 FAST-LIO2 的版本和配置以后，跑故障试验（33 个场景，每个约 2.7 分钟，全部约 90 分钟，期间机器不要有别的重负载）：
+
+```bash
+star faults --map <smoke 上的 star 运行>            # 全部；--list 列出场景，--only <名字>... 只跑几个
+```
+
+每个场景打印 `ok` 或 `FAIL` 和原因，有一个不过就以非零退出。已知不过的是 `lidar_10s_at_64` 和 `lidar_10s_at_117`（恢复慢，不是误报），见 [localization_lifecycle_plan.md](../../docs/localization_lifecycle_plan.md) 第 6 节。通过条件在 `star/methods/faults.py` 开头。参考轨迹是建图那次运行自己的 `traj_final.tum`，不是真值。每个场景的 `fault.json` 里 `states` 是状态变化的时刻和原因。
+
 ## 2. 取数据
 
 ```bash
@@ -66,6 +74,8 @@ Voxel-SLAM 的完成标志：`traj_imu.tum`（实时）、`traj_final.tum`（最
 - 想知道初始化为什么反复失败：`python -m star.eval.init_diag log <run_id>` 把每次尝试分成「成功 / 收敛但平面不够（退化）/ 没收敛」；`python -m star.eval.init_diag scene --seq <序列> --at <秒>` 数设备静止处原始点云里的平面（我们自己的近似实现，只用来比较位置，见 `docs/voxel_slam_issues.md` 第 8 节）。两个都只打印，不写文件。
 
 自己录的 bag 用 `star run slam|lio --bag <文件>`：没有检查点，不能做第 4 步，只能看上面打印的统计。接实时传感器用 `star live slam|lio`，步骤和排演方法见 [docs/real_robot.md](../../docs/real_robot.md)。
+
+有节点自己退出时，`run_info.json` 里有 `node_ended`，命令以非零退出，这次运行不能用来评测。
 
 `star` 的完成标志：`traj_imu.tum`、`traj_fast_lio.tum`、`traj_final.tum`、`star_slam/keyframes.txt` 和 `star_slam/map.pcd`；`run_info.json` 里 `launch_exit` 为 0，`status.queue` 为 0。改了 `ros/star_slam` 的后端节点、`launch/star_slam.launch` 的 `star` 部分之后跑它。比较后端有没有用时，拿同一次运行的 `eval_fast_lio` 和 `eval_final` 比，不要和另一次 FAST-LIO2 运行比。只想重跑后端时用 `star run star_slam --replay <带 record.bag 的 run>`（原运行要加 `--keep-record`）。回放的输入相同，结果就完全相同；比较两次回放前先确认两边的 `star_slam_odometry_received` 相等（少收一条，关键帧就整体错开一帧，局部 BA 的结果会差约 0.005 m）。
 

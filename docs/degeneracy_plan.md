@@ -42,6 +42,8 @@ M3DGR Corridor02 上 FAST-LIO2 在最后一条长走廊里打滑，之后常常�
 - 搜索和确认时，每个平移方向的特征值至少 0.025（`well_trans` 的一半）。以前对的搜索都在 0.036 以上，第一次认错是 0.006–0.012。只靠这一条不够：后来认错的有到 0.12 的，要靠上一条拦。
 - 找回来的位姿离推算很远时，位姿图从新位姿重新开始，不用 FAST-LIO2 的相对位姿硬连。以前会把图拉弯，下一个关键帧又跟丢。
 
+之后（2026-12-23）又加了防止认错的规则：找回来要走过 5 m、一直对得上，被拒绝的候选也算歧义，搜索的内点率门槛是 0.6。见 [false_localization_plan.md](false_localization_plan.md)。
+
 **没有覆盖的**：协方差报了 `lost` 以后，机器人被搬走、朝向又没有被 IMU 跟上，就不会自动找回来，要用 `/initialpose`。
 
 **发布出来的**：`/star_slam/odometry` 的协方差（ROS 的顺序，平移在前；定位模式才是这个，建图时仍是 FAST-LIO2 的）；`/star_slam/status` 的 `sigma_m`、`sigma_dir`、`sigma_rot_deg`、`lost_degenerate`；逐帧记录在 `sigmas.txt`。

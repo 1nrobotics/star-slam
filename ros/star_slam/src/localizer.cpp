@@ -32,9 +32,10 @@ const char *to_string(LocState s) {
   return "?";
 }
 
-Localizer::Localizer(const LocalizerParams &params, std::shared_ptr<const PriorMap> map, const Pose &initial)
+Localizer::Localizer(const LocalizerParams &params, std::shared_ptr<const PriorMap> map, const Pose &initial, bool given)
     : prm_(params), map_(std::move(map)), initial_(initial), graph_(params.graph),
-      bbs_(*map_, params.bbs), group_cloud_(new Cloud), cov_(params.growth) {
+      bbs_(*map_, params.bbs), group_cloud_(new Cloud), given_(given), cov_(params.growth) {
+  stats_.guided = given_;
   thread_ = std::thread(&Localizer::worker, this);
 }
 
@@ -68,6 +69,7 @@ bool Localizer::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &
       stats_.lost++;
       stats_.lost_degenerate++;
       lost_by_sigma_ = true;
+      doubtful_ = false;
       epoch_++;
     }
     C += cov_.offset_term();
@@ -192,7 +194,9 @@ Localizer::MatchLog Localizer::match(int k, char kind, const Cloud::Ptr &src, co
     const Eigen::Vector3d at = map_->keyframes[ids[0]].pose * log.r.target_T_source.translation();
     for (int j : ids) log.visible += !hidden_from(map_->keyframes[j], at);
     if (kind != 't') {
-      if (log.fs.ratio > prm_.max_free_space_conflict)
+      if (log.r.inlier_ratio < prm_.search_min_inlier)
+        log.reject = kRegistration;
+      else if (log.fs.ratio > prm_.max_free_space_conflict)
         log.reject = kFreeSpace;
       else if (log.constrained < 6 || log.obs.eig_trans[0] < prm_.search_min_trans)
         log.reject = kDegenerate;
@@ -221,7 +225,7 @@ bool Localizer::agrees(const Gate &gate, const Pose &found) const {
   return true;
 }
 
-bool Localizer::search(int k, const Cloud::Ptr &src, const Pose &center, double radius, bool whole_map,
+bool Localizer::search(int k, const Cloud::Ptr &src, const Pose &center, double radius, bool nearby, bool whole_map,
                        const Gate &gate, Pose *found, MatchLog *best) {
   const double t0 = now_ms();
   // Orientation: the guess's, turned so that this run's gravity points along the map's.
@@ -233,8 +237,8 @@ bool Localizer::search(int k, const Cloud::Ptr &src, const Pose &center, double 
       R = Eigen::Quaterniond::FromTwoVectors(R * kfs_[k].odom.linear().transpose() * odom_down_, g_map).toRotationMatrix() * R;
   }
   bool ambiguous = false;
-  bool ok = search_within(k, src, R, center.translation(), radius, gate, found, best, &ambiguous);
-  // The whole map contains the surroundings of the guess: what is ambiguous there stays so.
+  bool ok = nearby && search_within(k, src, R, center.translation(), radius, gate, found, best, &ambiguous);
+  // The whole map contains the surroundings: what is ambiguous there stays so.
   if (!ok && !ambiguous && whole_map)
     ok = search_within(k, src, R, center.translation(), 0, gate, found, best, &ambiguous);
   best->wall_ms = now_ms() - t0;
@@ -255,7 +259,7 @@ bool Localizer::search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3
     Pose pose;
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };
-  std::vector<Refined, Eigen::aligned_allocator<Refined>> ok;
+  std::vector<Refined, Eigen::aligned_allocator<Refined>> ok, rivals;
   const Eigen::Vector3d up = map_->gravity.down.norm() > 0.5 ? Eigen::Vector3d(-map_->gravity.down) : Eigen::Vector3d::UnitZ();
   const double edge = prm_.bbs.resolution;
   bool first = true;
@@ -264,8 +268,8 @@ bool Localizer::search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3
     m.score = c.score;
     m.bbs_ms = bbs_ms;
     m.bbs_nodes = nodes0 + bs.nodes;
+    const Pose p = m.r.converged ? normalized(map_->keyframes[m.anchor].pose * m.r.target_T_source) : Pose::Identity();
     if (m.reject == kUsed) {
-      const Pose p = normalized(map_->keyframes[m.anchor].pose * m.r.target_T_source);
       // At the edge of what was searched: the best place may be the slope of a better one outside.
       auto horizontal = [&](const Eigen::Vector3d &q) {
         const Eigen::Vector3d d = p.translation() - q;
@@ -280,6 +284,7 @@ bool Localizer::search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3
       else
         ok.push_back({m, p});
     }
+    if (m.r.converged && agrees(gate, p)) rivals.push_back({m, p});
     if (first) *best = m;  // logged when nothing passes: the candidate with the best score
     first = false;
   }
@@ -287,13 +292,15 @@ bool Localizer::search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3
   std::sort(ok.begin(), ok.end(),
             [](const Refined &a, const Refined &b) { return a.log.r.inlier_ratio > b.log.r.inlier_ratio; });
   *best = ok[0].log;
-  for (size_t i = 1; i < ok.size(); i++) {
-    const Pose d = ok[0].pose.inverse() * ok[i].pose;
+  std::sort(rivals.begin(), rivals.end(),
+            [](const Refined &a, const Refined &b) { return a.log.r.inlier_ratio > b.log.r.inlier_ratio; });
+  for (const Refined &o : rivals) {
+    const Pose d = ok[0].pose.inverse() * o.pose;
     const bool distinct = d.translation().norm() > prm_.distinct_trans ||
                           Eigen::AngleAxisd(d.linear()).angle() * 180 / M_PI > prm_.distinct_rot_deg;
-    if (distinct && ok[0].log.r.inlier_ratio - ok[i].log.r.inlier_ratio < prm_.ambiguous_margin) {
+    if (distinct && ok[0].log.r.inlier_ratio - o.log.r.inlier_ratio < prm_.ambiguous_margin) {
       best->reject = kAmbiguous;
-      best->rival_ratio = ok[i].log.r.inlier_ratio;
+      best->rival_ratio = o.log.r.inlier_ratio;
       best->rival_trans = d.translation().norm();
       best->rival_rot_deg = Eigen::AngleAxisd(d.linear()).angle() * 180 / M_PI;
       *ambiguous = true;
@@ -341,8 +348,9 @@ void Localizer::process(int k) {
   Pose odom, center;
   LocState state;
   int pending, epoch, next_pending = 0;
-  Pose next_pending_T = Pose::Identity();
-  bool skip, whole_map = prm_.global_search;
+  Pose pending_T, next_pending_T = Pose::Identity();
+  double path, confirm_at;
+  bool skip, guided, nearby, whole_map = prm_.global_search;
   double radius = prm_.search_radius;
   Gate gate;
   {
@@ -355,6 +363,9 @@ void Localizer::process(int k) {
     state = stats_.state;
     epoch = epoch_;
     pending = pending_;
+    pending_T = pending_T_;
+    confirm_at = confirm_at_;
+    path = kfs_[k].path;
     pending_ = 0;
     if (state == LocState::localized)
       center = normalized(map_T_odom_ * odom);
@@ -374,6 +385,9 @@ void Localizer::process(int k) {
       gate.cov = cov_.at(kfs_[k].t, kfs_[k].path);
       whole_map = whole_map && radius >= prm_.max_search_radius;
     }
+    guided = state == LocState::searching && given_;
+    if (guided) whole_map = false;
+    nearby = !whole_map || (state == LocState::lost && !doubtful_);
     // A search takes seconds: run it on the newest keyframe only.
     skip = state != LocState::localized && !pending && !queue_.empty();
   }
@@ -388,19 +402,22 @@ void Localizer::process(int k) {
   } else if (pending) {
     log = match(k, 'c', src, center);
     if (log.reject == kUsed) {
-      if (pending >= prm_.confirm_matches) {
+      if (pending >= prm_.confirm_matches && path >= confirm_at) {
         have = true;
         next = LocState::localized;
       } else {
         next_pending = pending + 1;
         next_pending_T = normalized(map_->keyframes[log.anchor].pose * log.r.target_T_source * odom.inverse());
       }
+    } else if (log.reject == kDegenerate) {
+      next_pending = pending;
+      next_pending_T = pending_T;
     }
   } else if (!skip) {
     searched = true;
     log.kind = 's';  // stays so when there is no candidate (anchor -1)
     Pose f;
-    found = search(k, src, center, radius, whole_map, gate, &f, &log);
+    found = search(k, src, center, radius, nearby, whole_map, gate, &f, &log);
     if (found) {
       next_pending = 1;
       next_pending_T = normalized(f * odom.inverse());
@@ -416,19 +433,25 @@ void Localizer::process(int k) {
   } else if (next_pending) {
     pending_ = next_pending;
     pending_T_ = next_pending_T;
+    if (found) confirm_at_ = path + (guided ? 0 : prm_.confirm_path);
   }
+  stats_.confirm_left = pending_ ? std::max(0.0, confirm_at_ - path) : -1;
   if (log.anchor >= 0 && log.kind != 's') stats_.tried++;
   if (searched) stats_.searches++;
+  if (searched && epoch_ == epoch) stats_.guess_searches++;
   if (found) stats_.found++;
   if (have) {
     stats_.accepted++;
     stats_.last_match_stamp = kfs_[k].t;
     stats_.misses = 0;
-  } else if (state == LocState::localized && ++stats_.misses >= prm_.lost_after) {
+  } else if (state == LocState::localized &&
+             ++stats_.misses >= (path - localized_at_ < prm_.probation_path ? prm_.probation_misses : prm_.lost_after)) {
     next = LocState::lost;
     lost_by_sigma_ = false;
+    doubtful_ = path - localized_at_ < prm_.probation_path;
     stats_.lost++;
   }
+  if (have && state != LocState::localized) localized_at_ = path;
   bool apart = false;
   if (have && state != LocState::localized && graph_first_ >= 0) {
     const Pose d = (map_T_odom_ * odom).inverse() * measured;
@@ -449,6 +472,7 @@ void Localizer::process(int k) {
       stats_.degenerate++;
   }
   stats_.state = next;
+  stats_.guided = next == LocState::searching && given_;
   if (stats_.accepted > 0) {
     auto since = [&](double t) {
       int i = k;
@@ -469,8 +493,11 @@ void Localizer::set_odom_gravity(const Eigen::Vector3d &down) {
 void Localizer::set_guess(const Pose &map_T_odom) {
   std::lock_guard<std::mutex> lk(mu_);
   guess_ = map_T_odom;
-  have_guess_ = true;
+  have_guess_ = given_ = true;
   pending_ = 0;
+  stats_.guided = true;
+  stats_.guess_searches = 0;
+  stats_.confirm_left = -1;
   epoch_++;
   stats_.state = LocState::searching;
 }

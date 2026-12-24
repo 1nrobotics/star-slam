@@ -75,13 +75,14 @@ star_slam:
         well_rot: 0.05         # [star]
         none_rot: 0.002        # [star] 9 of 10 real matches at 0.002-0.005 still came back from a 2 deg push
         huber_k: 3.55          # [star] sqrt of the 95 % quantile of chi^2 with 6 degrees of freedom; tracking only
-        # Search (states searching and lost): branch and bound on a grid, first around the guess or
-        # the prediction, then in the whole map; the best candidates are refined with the registration.
+        # Search: branch and bound on a grid; the best candidates are refined with the registration.
+        # With a guess (init_pose, /initialpose): around it only. Without: the whole map. Lost: around
+        # the prediction, then the whole map. Rules and measurements: docs/false_localization_plan.md.
         search_radius: 5.0         # [star] m around the guess
         lost_radius_per_m: 0.1     # [star] lost: radius grows by 10 % of the path since the last match (chosen
                                    #        well above FAST-LIO2's drift on the acceptance sequences) ...
         max_search_radius: 30.0    # [star] m ... up to this
-        global_search: true        # [star] nothing found there: the whole map (after a loss by lost_sigma only once
+        global_search: true        # [star] false: never the whole map (after a loss by lost_sigma only once
                                    #        the radius has reached max_search_radius, and only places that agree with
                                    #        the prediction within its covariance, per direction)
         bbs_resolution: 0.5        # [star] m; the registration brings back 1 m correspondences (loop: above)
@@ -92,19 +93,27 @@ star_slam:
         bbs_min_score: 0.5         # [star] share of scan voxels on occupied cells, as min_inlier_ratio (right ones: >= 0.69)
         bbs_relative_score: 0.8    # [star] ... and at least this share of the best candidate's
         bbs_max_points: 500        # [star] scan voxels used; 300-2000 found the same (section 10.6)
-        bbs_candidates: 5          # [star] refined at most
+        bbs_candidates: 20         # [star] refined at most. With 5, places alike in a corridor (scores 0.93-0.96)
+                                   #        kept the right one off the list
         max_free_space_conflict: 0.25  # [star] directions in which the scan sees through a map surface; search and
                                    #        confirmation only. Right ones: <= 0.21 (section 10.6)
         search_min_trans: 0.025    # [star] search and confirmation: every translation direction held at least half as
                                    #        well as well_trans asks. Right ones: >= 0.036; in M3DGR Corridor02 another
                                    #        corridor 60 m away passed everything else with 0.006-0.012 (degeneracy_plan.md)
-        distinct_trans: 1.0        # [star] m    two refined candidates further apart than this ...
-        distinct_rot_deg: 10.0     # [star] deg  ... (or turned more) whose inlier ratios are closer than
-        ambiguous_margin: 0.05     # [star]      this: ambiguous, neither is taken
+        search_min_inlier: 0.6     # [star] search and confirmation (tracking: min_inlier_ratio above). In maps of other
+                                   #        places wrong ones passed with 0.50-0.56; chosen on those runs
+        distinct_trans: 1.0        # [star] m    another refined candidate further from the best than this ...
+        distinct_rot_deg: 10.0     # [star] deg  ... (or turned more) whose inlier ratio is not lower by this:
+        ambiguous_margin: 0.05     # [star]      ambiguous, neither is taken; also if the checks above refuse the other
         confirm_matches: 2         # [star] a found pose is taken only when this many keyframes after it, each predicted
         confirm_trans: 0.3         # [star] m    with the match before, match with a correction this small
         confirm_rot_deg: 2.0       # [star] deg  (chosen, not measured)
+        confirm_path: 5.0          # [star] m; ... and, unless found around a given guess, after this much travel. When
+                                   #        the robot is outside the map no rival shows that a place is wrong. 10 m
+                                   #        refuses more wrong ones, but a third of the right starts took over 25 s
         lost_after: 10             # [star] keyframes (~10 s moving) without a match: localized -> lost ...
+        probation_path: 15.0       # [star] m; ... in the first metres after localizing: after
+        probation_misses: 3        # [star]    this many. Not later: right poses have had 5-10 in a row
         lost_sigma: 0.5            # [star] m; ... or the position's largest sigma above this. The limit from which a
                                    #        pose counts as wrong in the evaluation (docs/map_localization.md, section 6)
         # How the covariance grows between matches (loc_covariance.h, docs/degeneracy_plan.md). All chosen by

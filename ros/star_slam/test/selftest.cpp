@@ -545,17 +545,29 @@ static void test_loc_covariance() {
         "sigma: %.3f m at rest after a full match, along a corridor %.3f m after 4 s (across %.3f), %.3f m once held again",
         still, s4, across, after);
 
-  // A corridor whose end is seen only from x < 8 m. FAST-LIO2 loses 20 % of the way beyond.
+  // A corridor whose end, the wall of a hall across it, is seen only from x < 8 m. FAST-LIO2 loses
+  // 20 % of the way beyond. (With an end of the corridor's own width, 2.5 % of the points, places
+  // further along fit almost as well: ambiguous, never localized.)
+  auto hall_scan = [&](const Pose &T, int n, bool end) {
+    Cloud::Ptr c = corridor_scan(T, n, 0.01, end);
+    std::uniform_real_distribution<double> uni(0, 1);
+    for (int i = 0; end && i < n / 3; i++) {
+      const Eigen::Vector3d p = T.inverse() * Eigen::Vector3d(0.01 * uni(rng), -8 + 19 * uni(rng), 3 * uni(rng));
+      c->push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+    }
+    return c;
+  };
   auto map = std::make_shared<PriorMap>();
   for (int i = 0; i < 12; i++) {
     MapKeyframe k;
     k.id = i;
     k.pose = pose(2 + 2 * i, 1.5, 1.2, 0);
-    k.cloud = corridor_scan(k.pose, 20000, 0.01, true);
+    k.cloud = hall_scan(k.pose, 20000, true);
     map->keyframes.push_back(k);
   }
   LocalizerParams prm;
   prm.scans_per_keyframe = 2;
+  prm.confirm_path = 1;  // the end is in view for 2 m only
   // Drives 1 m/s for 4 s with the end in view, `blind` seconds without, then 2 s with it again.
   auto drive = [&](double blind, LocStats *st, double *peak, double *err, double *lost_at) {
     Localizer loc(prm, map, pose(4, 1.5, 1.2, 0));
@@ -567,7 +579,7 @@ static void test_loc_covariance() {
       const double t = 0.1 * i;
       const bool end = t < 4 || t >= 4 + blind;
       const Pose T = pose(x, 1.5, 1.2, 0), O = pose(ox, 0, 0, 0);
-      loc.add_scan(t, O, corridor_scan(T, 6000, 0.01, end), &est);
+      loc.add_scan(t, O, hall_scan(T, 6000, end), &est);
       loc.wait_idle();
       *st = loc.stats();
       *peak = std::max(*peak, st->sigma_trans);
@@ -672,7 +684,9 @@ static void test_localizer() {
   };
   auto block_map = std::make_shared<PriorMap>(*map);
   for (MapKeyframe &k : block_map->keyframes) k.cloud = with_block(k.pose, 20000);
-  Localizer moved(prm, block_map, first * pose(0.2, 0.2, 0.1, 3));
+  LocalizerParams near_prm = prm;
+  near_prm.confirm_path = 1;  // 2.8 m of travel are left after it was put down
+  Localizer moved(near_prm, block_map, first * pose(0.2, 0.2, 0.1, 3));
   const Pose shift = pose(8.5, 1.2, 0, 85);
   Pose there = Pose::Identity();
   Cloud::Ptr cover(new Cloud);
@@ -699,7 +713,7 @@ static void test_localizer() {
     k.cloud = corridor_scan(k.pose, 20000, 0.01, false);
     tube->keyframes.push_back(k);
   }
-  Localizer slide(prm, tube, pose(12, 1.5, 1.2, 0));
+  Localizer slide(prm, tube, pose(12, 1.5, 1.2, 0), false);
   bool taken = false;
   for (int i = 0; i < 30; i++) {
     const Pose T = pose(12 + 0.25 * i, 1.5, 1.2, 0);
@@ -715,10 +729,9 @@ static void test_localizer() {
     k.pose.translation().y() *= 0.6;
     k.cloud = room_rays(k.pose, 20000, 0.01, 1.6, 0.6);
   }
-  // Its own seed: floor and ceiling fit in any room, and in 6 of 20 seeds a place is taken with an
-  // inlier ratio of 0.50-0.54, just above the limit (docs/map_localization.md, section 10.6).
+  // Its own seed, so the scans do not depend on the tests before. 20 seeds were tried (docs/map_localization.md 10.6).
   rng.seed(1);
-  Localizer wrong(prm, other, first * pose(0.2, 0.2, 0.1, 3));
+  Localizer wrong(prm, other, first * pose(0.2, 0.2, 0.1, 3), false);
   bool any = false;
   for (int i = 0; i < 30; i++)
     any |= wrong.add_scan(10 + 0.1 * i, map_T_odom.inverse() * truth[i], room_rays(truth[i], 6000, 0.01), &est);
@@ -726,6 +739,113 @@ static void test_localizer() {
   const LocStats sw = wrong.stats();
   CHECK(!any && sw.accepted == 0, "in a map of another place nothing is accepted (%d searches, %d found)",
         sw.searches, sw.found);
+}
+
+// What keeps a wrong place from being taken (docs/false_localization_plan.md).
+static void test_false_localization() {
+  // The room with a block in one corner, mapped along its length; without the block it looks the
+  // same turned by 180 deg about (6, 4).
+  auto scan = [&](const Pose &T, int n, bool block) {
+    std::uniform_real_distribution<double> uni(0, 1);
+    Cloud::Ptr c = room_scan(T, n, 0.01);
+    for (int i = 0; block && i < n / 4; i++) {
+      const double a = 4 * uni(rng), b = uni(rng);
+      const Eigen::Vector3d p = i % 3 == 0 ? Eigen::Vector3d(a, 4, b) : i % 3 == 1 ? Eigen::Vector3d(4, 4 + a, b)
+                                                                                  : Eigen::Vector3d(a, 4 + 4 * b, 1);
+      const Eigen::Vector3d q = T.inverse() * p;
+      c->push_back(pcl::PointXYZ(q.x(), q.y(), q.z()));
+    }
+    return c;
+  };
+  auto map_of = [&](bool block, double to) {
+    auto map = std::make_shared<PriorMap>();
+    for (double x = 2; x <= to; x += 1) {
+      MapKeyframe k;
+      k.id = map->keyframes.size();
+      k.pose = pose(x, 2.5, 1.2, 0);
+      k.cloud = scan(k.pose, 20000, block);
+      map->keyframes.push_back(k);
+    }
+    return map;
+  };
+  LocalizerParams prm;
+  prm.scans_per_keyframe = 2;
+  const Pose map_T_odom = pose(1.5, -0.5, 0.1, 30);
+  // Drives `n` scans of 0.1 m from x = 1.5, `cover`ed from scan `from` on; the scan at which it was
+  // first localized and lost (-1: not), and the error of the last pose.
+  Cloud::Ptr cover(new Cloud);
+  for (int i = 0; i < 2000; i++) {
+    const Eigen::Vector3f p = Eigen::Vector3f::Random().normalized() * 2.f;  // fits nothing
+    cover->push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+  }
+  struct Drive {
+    int localized = -1, lost = -1;
+    double err = -1;
+    LocStats st;
+  };
+  auto drive = [&](const LocalizerParams &p, const std::shared_ptr<PriorMap> &map, const Pose &initial, bool given,
+                   bool block, int n, int from) {
+    Localizer loc(p, map, initial, given);
+    Drive d;
+    Pose est;
+    for (int i = 0; i < n; i++) {
+      const Pose T = pose(1.5 + 0.1 * i, 2.5, 1.2, 0), O = map_T_odom.inverse() * T;
+      loc.add_scan(0.1 * i, O, i < from ? scan(T, 6000, block) : cover, &est);
+      loc.wait_idle();
+      d.st = loc.stats();
+      if (d.localized < 0 && d.st.state == LocState::localized) d.localized = i;
+      if (d.lost < 0 && d.st.state == LocState::lost) d.lost = i;
+      d.err = ((est * O).translation() - T.translation()).norm();
+    }
+    return d;
+  };
+  const Pose start = pose(1.5, 2.5, 1.2, 0), far = pose(10.5, 2.5, 1.2, 0);
+  const auto map = map_of(true, 10);
+  const Drive a = drive(prm, map, start, true, true, 20, 1000);
+  CHECK(a.localized >= 0 && a.localized < 15 && a.err < 0.05, "with a guess: localized after %.1f m, error %.3f m",
+        0.1 * a.localized, a.err);
+  const Drive b = drive(prm, map, far, false, true, 75, 1000);
+  CHECK(b.localized > 49 && b.localized < 65 && b.err < 0.05,
+        "without a guess: found 9 m from the map's start, localized after %.1f m, error %.3f m", 0.1 * b.localized, b.err);
+  // 5 m around the guess would include where the room turned round fits (0.93 of the points): with a
+  // guess only what is near it is compared, so a wrong guess can be confirmed there.
+  LocalizerParams near = prm;
+  near.search_radius = 2;
+  const Drive c = drive(near, map, far, true, true, 14, 1000);
+  CHECK(c.st.guided && c.st.found == 0 && c.st.guess_searches >= 5 && c.localized < 0,
+        "a given guess 9 m off: not searched elsewhere (%d searches)", c.st.guess_searches);
+  // The room without the block fits turned round as well.
+  const auto twin = map_of(false, 10);
+  const Drive e = drive(prm, twin, start, false, false, 20, 1000);
+  CHECK(e.st.found == 0 && e.localized < 0, "a room that looks the same turned round: not localized (%d searches)",
+        e.st.searches);
+  // A corridor whose plain end is all that holds the pose along it: further along, the scan fits
+  // almost as well (0.975 of the points), but those places are refused as degenerate. They count.
+  auto plain = std::make_shared<PriorMap>();
+  for (int i = 0; i < 12; i++) {
+    MapKeyframe k;
+    k.id = i;
+    k.pose = pose(2 + 2 * i, 1.5, 1.2, 0);
+    k.cloud = corridor_scan(k.pose, 20000, 0.01, true);
+    plain->keyframes.push_back(k);
+  }
+  Localizer end(prm, plain, pose(4, 1.5, 1.2, 0));
+  Pose est;
+  for (int i = 0; i < 12; i++) {
+    const Pose T = pose(4 + 0.1 * i, 1.5, 1.2, 0);
+    end.add_scan(0.1 * i, T, corridor_scan(T, 6000, 0.01, true), &est);
+    end.wait_idle();
+  }
+  const LocStats h = end.stats();
+  CHECK(h.searches >= 5 && h.found == 0, "refused places that fit as well count against the best one (%d searches, %d found)",
+        h.searches, h.found);
+  // Covered soon after localizing, and after more than `probation_path`.
+  const Drive f = drive(prm, map, start, true, true, 32, 20);
+  LocalizerParams shorter = prm;
+  shorter.probation_path = 0.5;
+  const Drive g = drive(shorter, map, start, true, true, 50, 20);
+  CHECK(f.lost > 20 && f.lost < 30 && g.lost > 38,
+        "covered: lost after %.1f m soon after localizing, after %.1f m later on", 0.1 * (f.lost - 20), 0.1 * (g.lost - 20));
 }
 
 int main() {
@@ -739,6 +859,7 @@ int main() {
   test_smoother();
   test_bbs();
   test_localizer();
+  test_false_localization();
   test_loc_covariance();
   printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", failures);
   return failures ? 1 : 0;

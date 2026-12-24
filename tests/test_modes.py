@@ -305,3 +305,29 @@ def test_export_localization(tmp_path):
     assert r["localization"]["searches"] == 1 and r["localization"]["searches_found"] == 1
     assert r["prior_map"] == {"relocalised": True, "first_edge_time": 100.3, "realtime_from": 100.2}
     np.testing.assert_allclose(export.read_tum(tmp_path / "traj_imu.tum")[1][:, 0], lio[2:, 0] + 1)
+
+
+def test_node_ended_by_itself_is_exported_and_reported(tmp_path, monkeypatch):
+    """docker/ros/run_mode.py returns 3 when a node crashed: what there is gets exported."""
+    out = tmp_path / "run"
+    out.mkdir()
+    ended = "node ended by itself: laserMapping-2, exit code -9"
+    write_record(out / "record.bag", [1.0, 1.1], [[0, 0, 0], [1, 0, 0]])
+    (out / "run_info.json").write_text(json.dumps({"node_ended": ended}))
+    modes._check(modes.NODE_ENDED, [])
+
+    def export_fails(*_):  # the files a crashed node writes at the end are missing
+        (out / "traj_fast_lio.tum").write_text("1.0 0 0 0 0 0 0 1\n1.1 1 0 0 0 0 0 1\n")
+        raise FileNotFoundError("poses.txt")
+    monkeypatch.setattr(modes, "_export", export_fails)
+    info = modes._finish("star", out, keep_record=False, snap=True)
+    assert info["node_ended"] == ended
+    assert "poses.txt" in info["export"]["error"]
+    assert info["trajectory"]["traj_fast_lio"]["poses"] == 2
+    assert (out / "record.bag").exists()  # kept: nothing else has the run's data
+
+    (out / "run_info.json").write_text("{}")  # without a crash an export error is an error
+    with pytest.raises(FileNotFoundError):
+        modes._finish("star", out, keep_record=False, snap=True)
+    with pytest.raises(modes.subprocess.CalledProcessError):
+        modes._check(1, [])

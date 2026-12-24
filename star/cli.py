@@ -81,6 +81,7 @@ def cmd_run(args):
             is_clip = name in rtk_slam.manifest().get("clips", {})
             seq = rtk_slam.clip_seq(name) if is_clip else name
             inputs.append((name, rtk_slam.find_bag(name), {"dataset": "rtk_slam", "sequence": seq, "input": name}))
+    failed = []
     for name, bag, meta in inputs:
         run_id = args.name or f"{args.method}_{name}_{time.strftime('%Y%m%d-%H%M%S')}"
         out = runs_root() / run_id
@@ -99,12 +100,16 @@ def cmd_run(args):
                              start=args.start, prior=_run_dirs([args.map])[0] if args.map else None,
                              prior_jud=args.map_jud, **kw)
             _print_trajectories(info)
+            if info.get("node_ended"):
+                failed.append(f"{run_id}: {info['node_ended']}")
         else:
             if args.start or args.map:
                 sys.exit("--start and --map are only for the modes")
             method = {"fast_lio": fast_lio, "voxel_slam": voxel_slam}[args.method]
             method.run(bag, out, args.image, rate=args.rate, keep_record=args.keep_record, meta=meta, **kw)
         print(f"run directory: {out}")
+    if failed:
+        sys.exit("\n".join(failed))
 
 
 def _print_trajectories(info):
@@ -144,6 +149,38 @@ def cmd_live(args):
                       backend_config=Path(args.backend_config) if args.backend_config else None)
     _print_trajectories(info)
     print(f"run directory: {out}")
+    if info.get("node_ended"):
+        sys.exit(info["node_ended"])
+
+
+def cmd_faults(args):
+    import time
+
+    from .datasets import rtk_slam
+    from .methods import fast_lio, faults, star_slam
+    from .paths import runs_root
+
+    if args.list:
+        print("\n".join(f"{n}  {json.dumps(s)}" for n, s in faults.SCENARIOS.items()))
+        return
+    if not args.map:
+        sys.exit("--map is needed: a star run on the smoke clip")
+    unknown = set(args.only or []) - set(faults.SCENARIOS)
+    if unknown:
+        sys.exit(f"no such scenario: {', '.join(sorted(unknown))} (see --list)")
+    root = runs_root() / (args.name or f"faults_{time.strftime('%Y%m%d-%H%M%S')}")
+    bag, map_run, failed = rtk_slam.find_bag("smoke"), _run_dirs([args.map])[0], []
+    for name in args.only or faults.SCENARIOS:
+        r = faults.run(name, bag, map_run, root / name, args.image,
+                       Path(args.config) if args.config else fast_lio.DEFAULT_CONFIG,
+                       Path(args.backend_config) if args.backend_config else star_slam.DEFAULT_CONFIG)
+        print(f"{'FAIL' if r['failures'] else 'ok':5} {name}: wrong {r['wrong_s']} s, up to {r['wrong_max_m']} m; "
+              f"silent {r['silent_s']} s; " + "; ".join(r["failures"]), flush=True)
+        if r["failures"]:
+            failed.append(name)
+    print(f"run directory: {root}")
+    if failed:
+        sys.exit(f"{len(failed)} scenario(s) failed: {', '.join(failed)}")
 
 
 def cmd_refine(args):
@@ -308,6 +345,17 @@ def main(argv=None):
     lv.add_argument("--backend-config", help="star: the back end's parameters (default: the Mid-360 config)")
     lv.add_argument("--image", default=IMAGE)
     lv.set_defaults(func=cmd_live)
+
+    fl = sub.add_parser("faults", help="fault tests of the localization mode on the smoke clip "
+                        "(sensor gaps, stamp jumps, crashes; about 3 min each)")
+    fl.add_argument("--map", metavar="RUN", help="star run on the smoke clip: its map and reference trajectory")
+    fl.add_argument("--only", nargs="+", metavar="NAME", help="scenarios to run (default: all)")
+    fl.add_argument("--list", action="store_true", help="list the scenarios")
+    fl.add_argument("--config", help="FAST-LIO2's parameters (default: the Mid-360 config)")
+    fl.add_argument("--backend-config", help="our parameters (default: the Mid-360 config)")
+    fl.add_argument("--name", help="run id (default: faults_<time>)")
+    fl.add_argument("--image", default=IMAGE)
+    fl.set_defaults(func=cmd_faults)
 
     rf = sub.add_parser("refine", help="offline global BA of an existing run (new run directory)")
     rf.add_argument("method", choices=["hba"])

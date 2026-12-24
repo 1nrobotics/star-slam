@@ -27,7 +27,7 @@ struct BbsParams {
   double min_score = 0.5;         // candidates below this are not returned
   double relative_score = 0.8;    // ... nor those below this share of the best one's score
   int max_points = 500;           // scan voxels used at most (evenly picked)
-  int candidates = 5;             // the best this many, pairwise distinct:
+  int candidates = 20;            // the best this many, pairwise distinct:
   double distinct_trans = 1.0;    // [m]
   double distinct_rot_deg = 10.0;
   long max_nodes = 3000000;       // give up after opening this many nodes

@@ -8,10 +8,14 @@
 //                  map of another place, everything published counts as wrong)
 // GRAVITY_MAP_DIR  map directory made from the same bag: its down_init is the gravity in this run's
 //                  odom frame
+// cut=R            takes the map keyframes within R m of the run's path during the trial (from the
+//                  reference) out of the map: the robot is where the map has nothing, whatever is
+//                  published is wrong
+// after=N          follows a trial for up to N scans more once localized, or to its end (stop=0)
 // OUT_DIR/<n>/     the localizer's files of trial n
 //
 // Unlike on a robot, the localizer is waited for after every scan: results do not depend on the
-// machine's speed; `ms` tells what the first search took.
+// machine's speed; `search_ms` tells what the first search took.
 #include <sys/stat.h>
 
 #include <atomic>
@@ -32,12 +36,13 @@ using namespace star_slam;
 
 int main(int argc, char **argv) {
   if (argc < 5) {
-    fprintf(stderr, "usage: %s MAP_DIR RUN_DIR GRAVITY_MAP_DIR OUT_DIR [step=30] [scans=80] [threads=6] [ref=1] [global=1] ...\n", argv[0]);
+    fprintf(stderr, "usage: %s MAP_DIR RUN_DIR GRAVITY_MAP_DIR OUT_DIR [step=30] [scans=80] [threads=6] [ref=1] [cut=0] [after=0] [stop=1] ...\n", argv[0]);
     return 2;
   }
   std::map<std::string, double> opt{{"step", 30}, {"scans", 80}, {"threads", 6}, {"ref", 1}, {"global", 1},
-                                    {"min_score", 0.5}, {"yaw", 2}, {"res", 0.5}, {"candidates", 5}, {"range", 25},
-                                    {"stop", 1}, {"rel", 0.8}, {"points", 500}, {"radius", 5}};
+                                    {"min_score", 0.5}, {"yaw", 2}, {"res", 0.5}, {"candidates", 20}, {"range", 25},
+                                    {"stop", 1}, {"rel", 0.8}, {"points", 500}, {"radius", 5},
+                                    {"cut", 0}, {"after", 0}};
   for (int i = 5; i < argc; i++) {
     const std::string a = argv[i];
     const size_t e = a.find('=');
@@ -111,14 +116,37 @@ int main(int argc, char **argv) {
   std::atomic<size_t> next{0};
   std::mutex mu;
   int right = 0, wrong = 0;
-  printf("# trial start_s localized_after_s searches found err_m err_deg max_err_m path_m search_ms\n");
+  printf("# trial start_s localized_after_s searches found err_m err_deg max_err_m path_m search_ms lost_at_s end_s\n");
+  // The map without what lies around the run's path in scans [s0, s1).
+  auto without = [&](size_t s0, size_t s1) {
+    std::vector<Eigen::Vector3d> at;
+    for (const auto &r : ref)
+      if (r.first >= fr[s0].t - 0.02 && r.first <= fr[s1 - 1].t + 0.02) at.push_back(r.second.translation());
+    auto m = std::make_shared<PriorMap>(*map);
+    m->keyframes.clear();
+    for (const MapKeyframe &k : map->keyframes) {
+      double d = 1e9;
+      for (const auto &p : at) d = std::min(d, (p - k.pose.translation()).norm());
+      if (d > opt["cut"]) m->keyframes.push_back(k);
+    }
+    return m;
+  };
+  int skipped = 0;
   auto work = [&] {
     for (size_t n; (n = next++) < starts.size();) {
       const size_t s0 = starts[n];
-      Localizer loc(prm, map, map->keyframes.front().pose);
+      const size_t s1 = std::min(fr.size(), s0 + size_t(opt["scans"])), s2 = std::min(fr.size(), s1 + size_t(opt["after"]));
+      const std::shared_ptr<PriorMap> m = opt["cut"] > 0 ? without(s0, s2) : map;
+      if (m->keyframes.size() < 10) {
+        std::lock_guard<std::mutex> lk(mu);
+        skipped++;
+        continue;
+      }
+      Localizer loc(prm, m, m->keyframes.front().pose, false);
       loc.set_odom_gravity(own.gravity.down_init);
-      double at = -1, et = -1, er = -1, worst = 0, path = 0, ms = 0;
-      for (size_t i = s0; i < fr.size() && i < s0 + size_t(opt["scans"]); i++) {
+      double at = -1, et = -1, er = -1, worst = 0, path = 0, ms = 0, lost_at = -1, end = 0;
+      for (size_t i = s0; i < (at < 0 ? s1 : s2); i++) {
+        end = fr[i].t - fr[s0].t;
         pcl::PointCloud<pcl::PointXYZI> c;
         Cloud::Ptr cloud(new Cloud);
         if (pcl::io::loadPCDFile(run + "/frames/full" + std::to_string(i) + ".pcd", c) != 0) break;
@@ -130,6 +158,7 @@ int main(int argc, char **argv) {
         if (st.searches == 1 && ms == 0) ms = st.last_ms;
         if (i > s0) path += (fr[i].odom.translation() - fr[i - 1].odom.translation()).norm();
         if (!ok) continue;
+        if (lost_at < 0 && st.state == LocState::lost) lost_at = end;
         double e = 1e9, a = 180;
         for (const auto &r : ref)
           if (std::fabs(r.first - fr[i].t) < 0.02) {
@@ -151,14 +180,16 @@ int main(int argc, char **argv) {
       const LocStats st = loc.stats();
       std::lock_guard<std::mutex> lk(mu);
       if (at >= 0) (worst < 0.5 ? right : wrong)++;
-      printf("%zu %.0f %.1f %d %d %.3f %.2f %.3f %.1f %.0f\n", n, fr[s0].t - fr[0].t, at, st.searches, st.found, et, er, worst, path, ms);
+      printf("%zu %.0f %.1f %d %d %.3f %.2f %.3f %.1f %.0f %.1f %.1f\n", n, fr[s0].t - fr[0].t, at, st.searches, st.found, et, er, worst, path, ms, lost_at, end);
       fflush(stdout);
     }
   };
   std::vector<std::thread> th;
   for (int i = 0; i < int(opt["threads"]); i++) th.emplace_back(work);
   for (auto &t : th) t.join();
-  printf("== %zu starts: %d right, %d wrong (> 0.5 m), %zu not localized within %.0f scans\n", starts.size(), right, wrong,
-         starts.size() - right - wrong, opt["scans"]);
+  const int n = starts.size() - skipped;
+  printf("== %d starts: %d right, %d wrong (> 0.5 m), %d not localized within %.0f scans", n, right, wrong,
+         n - right - wrong, opt["scans"]);
+  printf(skipped ? "; %d skipped, less than 10 map keyframes left\n" : "\n", skipped);
   return 0;
 }

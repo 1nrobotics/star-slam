@@ -48,17 +48,22 @@ struct LocalizerParams {
   DegeneracyParams degeneracy;
   double huber_k = 3.55;             // sqrt of the 95 % quantile of chi^2 with 6 degrees of freedom
 
-  // Search (state searching or lost): branch and bound (bbs.h) around the guess, then, with
-  // `global_search`, in the whole map. Its candidates are refined with `match`.
+  // Search: branch and bound (bbs.h), its candidates refined with `match`
+  // (docs/false_localization_plan.md). Searching with a guess somebody gave: around it only. Without
+  // one: the whole map (`global_search` off: around the map's first keyframe). Lost: around the
+  // prediction, then the whole map; the whole map at once when lost during `probation_path`.
   BbsParams bbs;
   bool global_search = true;
   double search_radius = 5.0;        // [m] around the guess (searching)
   double lost_radius_per_m = 0.1;    // lost: search_radius + this x path since the last match ...
   double max_search_radius = 30.0;   // [m] ... up to this
-  // Two refined candidates that both pass but differ by more than this, with inlier ratios
-  // closer than `ambiguous_margin`: ambiguous, none is taken.
+  // The best candidate that passes and another one that differs by more than this, with an inlier
+  // ratio not lower by `ambiguous_margin`: ambiguous, none is taken. The other one need not pass the
+  // checks: the right place may be the one they just refuse.
   double distinct_trans = 1.0, distinct_rot_deg = 10.0, ambiguous_margin = 0.05;
-  // Searched and confirming matches must also pass the free-space check and hold all 6 directions.
+  // Searched and confirming matches must also fit better than tracking ones, pass the free-space
+  // check and hold all 6 directions.
+  double search_min_inlier = 0.6;
   FreeSpaceParams free_space;
   double max_free_space_conflict = 0.25;
   // ... and hold each translation direction with at least this information (match_check.h), more than
@@ -69,7 +74,13 @@ struct LocalizerParams {
   int confirm_matches = 2;
   double confirm_trans = 0.3;        // [m]
   double confirm_rot_deg = 2.0;
+  // ... and, unless it was found around a given guess, only this far along FAST-LIO2's path from
+  // where it was found: the next keyframes still see the same walls. A confirmation that only fails
+  // to hold all directions neither counts nor starts over.
+  double confirm_path = 5.0;         // [m]
   int lost_after = 10;               // localized -> lost after this many keyframes without a match ...
+  double probation_path = 15.0;      // [m] ... during this much path after `localized`: after
+  int probation_misses = 3;          // this many
   GrowthParams growth;               // ... or when the position's largest sigma (loc_covariance.h)
   double lost_sigma = 0.5;           // [m] passes this: degenerate for too long
 };
@@ -95,13 +106,16 @@ struct LocStats {
   double sigma_trans = 0;            // [m] largest sigma of the position at the last scan (0 before
   Eigen::Vector3d sigma_dir = Eigen::Vector3d::Zero();  // the first match) and its direction in the map
   double sigma_rot = 0;              // [rad]
+  bool guided = false;               // searching around a given guess (not in the whole map)
+  int guess_searches = 0;            // ... searches since it was given
+  double confirm_left = -1;          // [m] a place was found: path left before `localized` (-1: none)
 };
 
 class Localizer {
  public:
-  // `initial` = guess of map_T_body of the first keyframe of this run (by default the map's first
-  // keyframe, i.e. starting where the map was started); the search runs around it.
-  Localizer(const LocalizerParams &params, std::shared_ptr<const PriorMap> map, const Pose &initial);
+  // `initial` = guess of map_T_body of the first keyframe of this run; the search runs around it.
+  // `given` false: nobody gave one (`initial` = e.g. the map's first keyframe), search everywhere.
+  Localizer(const LocalizerParams &params, std::shared_ptr<const PriorMap> map, const Pose &initial, bool given = true);
 
   // Gravity (unit, down) in this run's odom frame, for the search's roll and pitch. Zero (the
   // default) or a map without gravity: candidates keep the guess's roll and pitch.
@@ -186,10 +200,10 @@ class Localizer {
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };
   bool agrees(const Gate &gate, const Pose &found) const;
-  // Search for keyframe k around `center` (map_T_body), then, with `whole_map`, everywhere; true and
-  // map_T_body if found.
-  bool search(int k, const Cloud::Ptr &src, const Pose &center, double radius, bool whole_map, const Gate &gate,
-              Pose *found, MatchLog *best);
+  // Search for keyframe k: with `nearby` around `center` (map_T_body), then, with `whole_map`,
+  // everywhere; true and map_T_body if found.
+  bool search(int k, const Cloud::Ptr &src, const Pose &center, double radius, bool nearby, bool whole_map,
+              const Gate &gate, Pose *found, MatchLog *best);
   // One of the two (radius <= 0: whole map). `ambiguous`: more than one place fits.
   bool search_within(int k, const Cloud::Ptr &src, const Eigen::Matrix3d &R, const Eigen::Vector3d &center,
                      double radius, const Gate &gate, Pose *found, MatchLog *best, bool *ambiguous);
@@ -215,9 +229,13 @@ class Localizer {
   Pose map_T_odom_ = Pose::Identity();
   Pose guess_ = Pose::Identity();      // searching: map_T_odom guess
   bool have_guess_ = false;            // guess_ set (else: from initial_ and the first keyframe)
+  bool given_ = false;                 // the guess, whichever of the two, is somebody's
   int pending_ = 0;                    // > 0: a search found map_T_odom = pending_T_; matches so far
   double full_stamp_ = -1;             // keyframe time of the last match that held all 6 directions
   Pose pending_T_ = Pose::Identity();
+  double confirm_at_ = 0;              // ... path from which it may be `localized`
+  double localized_at_ = 0;            // path when last found
+  bool doubtful_ = false;              // lost during `probation_path`: the pose may never have been right
   bool lost_by_sigma_ = false;         // lost: because of `lost_sigma`, not of missing matches
   Eigen::Vector3d odom_down_ = Eigen::Vector3d::Zero();
   int graph_first_ = -1;

@@ -150,6 +150,7 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/bbs_max_points", p.bbs.max_points, p.bbs.max_points);
   pnh.param("localization/max_free_space_conflict", p.max_free_space_conflict, p.max_free_space_conflict);
   pnh.param("localization/search_min_trans", p.search_min_trans, p.search_min_trans);
+  pnh.param("localization/search_min_inlier", p.search_min_inlier, p.search_min_inlier);
   pnh.param("localization/well_trans", p.degeneracy.well_trans, p.degeneracy.well_trans);
   pnh.param("localization/none_trans", p.degeneracy.none_trans, p.degeneracy.none_trans);
   pnh.param("localization/well_rot", p.degeneracy.well_rot, p.degeneracy.well_rot);
@@ -161,7 +162,10 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/ambiguous_margin", p.ambiguous_margin, p.ambiguous_margin);
   pnh.param("localization/confirm_trans", p.confirm_trans, p.confirm_trans);
   pnh.param("localization/confirm_rot_deg", p.confirm_rot_deg, p.confirm_rot_deg);
+  pnh.param("localization/confirm_path", p.confirm_path, p.confirm_path);
   pnh.param("localization/lost_after", p.lost_after, p.lost_after);
+  pnh.param("localization/probation_path", p.probation_path, p.probation_path);
+  pnh.param("localization/probation_misses", p.probation_misses, p.probation_misses);
   pnh.param("localization/lost_sigma", p.lost_sigma, p.lost_sigma);
   pnh.param("localization/growth_accel", p.growth.accel, p.growth.accel);
   pnh.param("localization/growth_gyro_deg", p.growth.gyro_deg, p.growth.gyro_deg);
@@ -207,18 +211,22 @@ class Node {
       backend_.reset();  // localization does not map
       initial_ = map_->keyframes.front().pose;
       std::vector<double> ip;
-      if (pnh.getParam("localization/init_pose", ip) && ip.size() == 7)
+      initial_given_ = pnh.getParam("localization/init_pose", ip) && ip.size() == 7;
+      if (initial_given_)
         initial_ = make_pose(Eigen::Quaterniond(ip[6], ip[3], ip[4], ip[5]), Eigen::Vector3d(ip[0], ip[1], ip[2]));
       else if (!ip.empty())
         throw std::runtime_error("star_slam: ~localization/init_pose must be [x, y, z, qx, qy, qz, qw]");
       if (map_->gravity.samples == 0)
         ROS_WARN("star_slam: the map has no gravity direction; the search keeps the guess's roll and pitch");
-      loc_.reset(new Localizer(loc_prm_, map_, initial_));
+      loc_.reset(new Localizer(loc_prm_, map_, initial_, initial_given_));
       world_ = map_frame_;
       sub_initpose_ = nh.subscribe("/initialpose", 1, &Node::onInitialPose, this);
       ROS_INFO_STREAM("star_slam: localization in " << map_load_dir_ << " (" << map_->keyframes.size()
-                      << " keyframes); first guess: " << (ip.empty() ? "the map's first keyframe" : "~localization/init_pose")
-                      << "; /initialpose (in " << map_frame_ << ") sets a new guess");
+                      << " keyframes); searching "
+                      << (initial_given_ ? "around ~localization/init_pose only"
+                          : loc_prm_.global_search ? "the whole map (no ~localization/init_pose given)"
+                                                   : "around the map's first keyframe")
+                      << "; /initialpose (in " << map_frame_ << "): around that pose only");
     }
     pnh.param<std::string>("body_frame", body_, "imu");
     pnh.param("publish_tf", publish_tf_, true);
@@ -261,7 +269,7 @@ class Node {
                       << "; starting the back end from scratch (its world frame changes)");
       if (loc_) {
         loc_.reset();
-        loc_.reset(new Localizer(loc_prm_, map_, initial_));
+        loc_.reset(new Localizer(loc_prm_, map_, initial_, initial_given_));
         smoother_ = CorrectionSmoother(smooth_prm_);
         have_correction_ = false;
         pending_correction_ = 0;
@@ -528,13 +536,18 @@ class Node {
     s.precision(3);
     if (loc_) {
       const LocStats l = loc_->stats();
+      if (l.guided && l.confirm_left < 0 && l.guess_searches >= 5)
+        ROS_WARN_STREAM_THROTTLE(10, "star_slam: nothing fits within " << loc_prm_.search_radius << " m of the given pose after "
+                                 << l.guess_searches << " searches; give another one on /initialpose");
       s << "{\"mode\": \"star\", \"localization\": true, \"loc_state\": \"" << to_string(l.state)
         << "\", \"poses\": " << poses_ << ", \"published\": " << published_ << ", \"clouds\": " << clouds_
         << ", \"rate_hz\": " << recent_.size() / kWindow << ", \"age_s\": ";
       if (last_wall_ < 0) s << "null"; else s << now - last_wall_;
       s << ", \"max_step_m\": " << step << ", \"keyframes\": " << l.keyframes << ", \"queue\": " << l.queue
         << ", \"matches\": [" << l.accepted << ", " << l.tried << "], \"searches\": [" << l.found << ", "
-        << l.searches << "], \"lost\": " << l.lost << ", \"misses\": " << l.misses << ", \"last_match_age_s\": ";
+        << l.searches << "], \"guided\": " << (l.guided ? "true" : "false") << ", \"confirm_left_m\": ";
+      if (l.confirm_left < 0) s << "null"; else s << l.confirm_left;
+      s << ", \"lost\": " << l.lost << ", \"misses\": " << l.misses << ", \"last_match_age_s\": ";
       if (l.last_match_stamp < 0) s << "null"; else s << last_stamp_ - l.last_match_stamp;
       s << ", \"dist_since_match_m\": " << l.dist_since_match << ", \"last_correction_m\": " << l.last_correction
         << ", \"pending_correction_m\": " << pending_correction_ << ", \"jumps\": " << jumps_
@@ -570,6 +583,7 @@ class Node {
   std::shared_ptr<const PriorMap> map_;
   std::unique_ptr<Localizer> loc_;
   std::string map_load_dir_, map_frame_, odom_frame_;
+  bool initial_given_ = false;
   Pose initial_ = Pose::Identity(), last_T_ = Pose::Identity();
   bool have_T_ = false;
   ros::Subscriber sub_initpose_;

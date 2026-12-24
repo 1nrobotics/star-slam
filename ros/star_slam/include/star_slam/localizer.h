@@ -98,6 +98,9 @@ struct LocalizerParams {
   double max_speed = 1.5;            // [m/s]
   double max_turn_deg = 90;          // [deg/s] for the covariance only
   double resume_max_gap = 10;        // [s]
+  // Not after an IMU gap longer than this, nor after a jump of the time stamps: FAST-LIO2 fits the map
+  // for a while and runs away later, so nothing is taken from it any more until it is started again.
+  double restart_gap = 0.6;          // [s]
 };
 
 // stale: no new data, or FAST-LIO2's pose cannot be trusted; the last pose may no longer be right.
@@ -113,6 +116,7 @@ struct LocStats {
   LocState last_state = LocState::searching;  // while the input is interrupted: the state before
   int interruptions = 0;             // of the scans or of FAST-LIO2's odometry ...
   int odometry_jumps = 0;            // ... the latter
+  bool restart_needed = false;       // FAST-LIO2 is not used any more (`restart_gap`): `lost` for good
   int keyframes = 0, queue = 0;
   int tried = 0, accepted = 0;
   int searches = 0, found = 0;       // searches run, and those that found a candidate
@@ -143,14 +147,22 @@ class Localizer {
   // Gravity (unit, down) in this run's odom frame, for the search's roll and pitch. Zero (the
   // default) or a map without gravity: candidates keep the guess's roll and pitch.
   void set_odom_gravity(const Eigen::Vector3d &down);
-  // A new guess (e.g. /initialpose): map_T_odom. Goes to `searching` around it.
-  void set_guess(const Pose &map_T_odom);
+  // A new guess (e.g. /initialpose): map_T_odom. Goes to `searching` around it. False, and nothing
+  // happens, when FAST-LIO2 has to be started again first.
+  bool set_guess(const Pose &map_T_odom);
   // No input at the moment: `stale` until the next scan.
   void input_stopped(LocReason why);
   // FAST-LIO2's pose is not continuous over sensor time `from` (it integrates an IMU gap in one
   // step); `gap` = how long the robot was not observed. `stale` until the first scan after `from`,
-  // which then goes on from the last pose before, as `lost`.
+  // which then goes on from the last pose before, as `lost`. Past `restart_gap`: odometry_failed at once.
   void odometry_jumped(double from, double gap, LocReason why);
+  // FAST-LIO2 has to be started again: `lost` from now on, no more searches.
+  void odometry_failed(LocReason why);
+  // The end of the scan lies in an IMU gap that has just ended. For the lidar scans that waited for the
+  // IMU, FAST-LIO2 puts out the cloud and the pose of the last scan before the gap again, with the new
+  // stamps (ImuProcess::Process returns early without IMU data). They must not reach add_scan: they
+  // match perfectly, and say nothing about where the robot is.
+  bool without_imu(double stamp) const;
   ~Localizer();
 
   // Blocks until every keyframe so far is processed (offline tools and tests).
@@ -210,7 +222,7 @@ class Localizer {
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };
 
-  void close_group();   // caller holds mu_, also for the next seven
+  void close_group();   // caller holds mu_, also for the next eight
   void drop_group();
   LocState reported() const;
   double path_at(const Pose &odom) const;
@@ -218,6 +230,7 @@ class Localizer {
   void set_lost(LocReason why, double path);
   void scans_interrupted(double gap);
   void odometry_interrupted(const Pose &odom);
+  void fail(LocReason why, double path);
   void worker();
   void process(int k);
   Cloud::Ptr source_cloud(int k) const;  // caller holds mu_
@@ -301,7 +314,7 @@ class Localizer {
   LocReason stopped_ = LocReason::none;  // input_stopped, until the next scan
   struct Jump {
     LocReason why = LocReason::none;     // odometry_jumped, until a scan after `from`
-    double from = 0, gap = 0;
+    double from = 0, gap = 0, until = 0;
   };
   Jump jump_;
   int segment_ = 0;                    // counts interruptions: clouds and graph edges do not reach across

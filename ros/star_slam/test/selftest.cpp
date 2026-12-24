@@ -972,6 +972,7 @@ static void test_interruptions() {
     std::vector<LocState> after;
     LocStats st;
     double err;
+    bool held = false;  // only the scans that ended in the gap are to be left out
     int localized() const {
       for (size_t i = 0; i < after.size(); i++)
         if (after[i] == LocState::localized) return i;
@@ -988,11 +989,12 @@ static void test_interruptions() {
       loc.wait_idle();
     }
     r.before = loc.stats().state;
-    if (why == LocReason::imu_gap)
+    if (why == LocReason::imu_gap || why == LocReason::time_jump)
       loc.odometry_jumped(2.9, gap, why);
     else if (why != LocReason::none)
       loc.input_stopped(why);
     r.during = loc.stats().state;
+    r.held = !loc.without_imu(2.9) && loc.without_imu(2.9 + 0.5 * gap) && !loc.without_imu(3 + gap);
     T = T * pose(std::min(3.0, speed * gap), 0, 0, 0);
     O = map_T_odom.inverse() * T * jump;
     for (int i = 0; i < 40; i++) {
@@ -1016,17 +1018,43 @@ static void test_interruptions() {
   const Run c = run(prm, 3, LocReason::no_lidar, pose(1.5, 0, 0, 40));
   CHECK(c.after[0] == LocState::stale && c.st.lost == 1 && c.localized() < 0, "the same, 40 deg off afterwards: %s",
         to_string(c.st.state));
-  const Run d = run(prm, 1, LocReason::imu_gap, off);
+  const Run d = run(prm, 0.5, LocReason::imu_gap, off);
   CHECK(d.during == LocState::stale && d.after[0] == LocState::lost && d.localized() > 0 && d.localized() < 12 && d.st.lost == 1 &&
             d.err < 0.05,
-        "1 s without IMU, 3.6 m and 70 deg off: lost, found again standing after %d scans, error %.3f m", d.localized() + 1, d.err);
-  const Run e = run(prm, 12, LocReason::imu_gap, off, 0.2);
+        "0.5 s without IMU, 3.6 m and 70 deg off: lost, found again standing after %d scans, error %.3f m", d.localized() + 1, d.err);
+  CHECK(d.held && !b.held, "scans that end in the IMU gap are left out");
+  LocalizerParams on = prm;
+  on.restart_gap = 100;
+  const Run e = run(on, 12, LocReason::imu_gap, off, 0.2);
   CHECK(e.after[0] == LocState::lost && e.st.found > 0 && e.localized() < 0, "12 s without: found (%d times), not localized standing",
         e.st.found);
+  // Longer than `restart_gap`, or a jump of the clock: `lost` for good, although the odometry is right.
+  for (const LocReason why : {LocReason::imu_gap, LocReason::time_jump}) {
+    const Run g = run(prm, why == LocReason::imu_gap ? 3 : 0.1, why, none);
+    CHECK(g.during == LocState::lost && g.after[0] == LocState::lost && g.localized() < 0 && g.st.restart_needed && g.st.reason == why && g.st.searches == a.st.searches &&
+              g.st.sigma_trans >= prm.growth.max_sigma,
+          "%s: lost for good, no searches, sigma %.0f m", to_string(why), g.st.sigma_trans);
+  }
+  CHECK(!a.st.restart_needed && !d.st.restart_needed, "a gap of 0.5 s: goes on");
+  {
+    // Before FAST-LIO2's first scan nothing can be wrong yet; afterwards no guess is taken.
+    Localizer loc(prm, map, start);
+    Pose est;
+    loc.odometry_jumped(-3, 2.9, LocReason::imu_gap);
+    for (int i = 0; i < 30; i++) {
+      const Pose T = pose(1.5 + 0.1 * i, 2.5, 1.2, 0);
+      loc.add_scan(0.1 * i, map_T_odom.inverse() * T, scan(T, 6000), &est);
+      loc.wait_idle();
+    }
+    const LocStats s = loc.stats();
+    loc.odometry_failed(LocReason::time_jump);
+    CHECK(s.state == LocState::localized && s.interruptions == 0 && !loc.set_guess(map_T_odom) && loc.stats().state == LocState::lost,
+          "an IMU gap before the first scan does not matter; no guess is taken once a restart is needed");
+  }
   LocalizerParams fresh = prm;
   fresh.probation_path = 15;
-  const Run f = run(fresh, 1, LocReason::imu_gap, off);
-  CHECK(f.after[0] == LocState::lost && f.st.found > 0 && f.localized() < 0, "1 s, soon after localizing: not localized standing");
+  const Run f = run(fresh, 0.5, LocReason::imu_gap, off);
+  CHECK(f.after[0] == LocState::lost && f.st.found > 0 && f.localized() < 0, "0.5 s, soon after localizing: not localized standing");
   // Not noticed by anybody: the matches are good, but correct the prediction by 13 deg.
   {
     LocalizerParams shorter = prm;

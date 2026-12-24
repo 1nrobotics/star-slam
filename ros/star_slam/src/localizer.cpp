@@ -72,6 +72,8 @@ bool Localizer::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &
       odometry_interrupted(odom);
     else if (stamp - scans_.back().t > prm_.max_scan_gap)
       scans_interrupted(stamp - scans_.back().t);
+  } else if (stamp > jump_.from) {
+    jump_ = Jump();  // before FAST-LIO2 had started
   }
   stopped_ = LocReason::none;
   scans_.push_back({stamp, odom, -1});
@@ -105,6 +107,7 @@ bool Localizer::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &
 }
 
 LocState Localizer::reported() const {
+  if (stats_.restart_needed) return LocState::lost;
   return stopped_ != LocReason::none || jump_.why != LocReason::none ? LocState::stale : stats_.state;
 }
 
@@ -135,12 +138,40 @@ void Localizer::input_stopped(LocReason why) {
 
 void Localizer::odometry_jumped(double from, double gap, LocReason why) {
   std::lock_guard<std::mutex> lk(mu_);
+  jump_.until = from + gap;
   if (jump_.why == LocReason::none)
     jump_.from = from;
   else
     gap += jump_.gap;  // no scan since the one before
   jump_.gap = gap;
   jump_.why = why;
+  // At once: after a jump of the stamps there may be no more scans.
+  if (!scans_.empty() && (why == LocReason::time_jump || gap > prm_.restart_gap)) fail(why, path_at(scans_.back().odom));
+}
+
+void Localizer::odometry_failed(LocReason why) {
+  std::lock_guard<std::mutex> lk(mu_);
+  fail(why, scans_.empty() ? 0 : path_at(scans_.back().odom));
+}
+
+void Localizer::fail(LocReason why, double path) {
+  if (stats_.state == LocState::localized || stats_.state == LocState::stale) set_lost(why, path);
+  stats_.state = LocState::lost;
+  stats_.restart_needed = true;
+  stats_.guided = false;
+  stats_.confirm_left = -1;
+  reason_ = why;
+  lost_by_sigma_ = resume_ = false;
+  pending_ = Candidate();
+  // Nobody knows how far off its pose will be.
+  gap_trans_ = prm_.growth.max_sigma;
+  gap_rot_ = M_PI;
+  epoch_++;
+}
+
+bool Localizer::without_imu(double stamp) const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return jump_.why == LocReason::imu_gap && stamp > jump_.from && stamp < jump_.until;
 }
 
 // The scans of the open group belong to the keyframe before, not to a cloud from both sides of an
@@ -207,6 +238,7 @@ void Localizer::odometry_interrupted(const Pose &odom) {
 // As Backend::close_group.
 void Localizer::close_group() {
   if (group_scans_.empty()) return;
+  if (stats_.restart_needed) return drop_group();
   const Scan &first = scans_[group_scans_.front()];
   // Moving or not: the first one after an interruption, and until it is known where the robot is.
   bool make_kf = kfs_.empty() || kfs_.back().segment != segment_ || stats_.state == LocState::stale ||
@@ -525,7 +557,7 @@ void Localizer::process(int k) {
     skip = state != LocState::localized && state != LocState::stale && !cand.matches && !queue_.empty();
     resume = resuming(path);
     // From before an interruption that has changed the state or the odometry: joins the graph only.
-    before = kfs_[k].odom_id != odom_id_ || (state == LocState::stale && kfs_[k].segment != segment_);
+    before = stats_.restart_needed || kfs_[k].odom_id != odom_id_ || (state == LocState::stale && kfs_[k].segment != segment_);
   }
 
   MatchLog log(k, 't');
@@ -664,8 +696,9 @@ void Localizer::set_odom_gravity(const Eigen::Vector3d &down) {
   odom_down_ = down;
 }
 
-void Localizer::set_guess(const Pose &map_T_odom) {
+bool Localizer::set_guess(const Pose &map_T_odom) {
   std::lock_guard<std::mutex> lk(mu_);
+  if (stats_.restart_needed) return false;
   guess_ = map_T_odom;
   have_guess_ = given_ = true;
   pending_ = Candidate();
@@ -676,6 +709,7 @@ void Localizer::set_guess(const Pose &map_T_odom) {
   stats_.state = LocState::searching;
   reason_ = LocReason::none;
   resume_ = false;
+  return true;
 }
 
 void Localizer::wait_idle() {
@@ -759,7 +793,7 @@ LocStats Localizer::stats() const {
   s.queue = queue_.size();
   s.last_state = s.state;
   s.state = reported();
-  s.reason = jump_.why != LocReason::none ? jump_.why : stopped_ != LocReason::none ? stopped_ : reason_;
+  s.reason = s.restart_needed ? reason_ : jump_.why != LocReason::none ? jump_.why : stopped_ != LocReason::none ? stopped_ : reason_;
   return s;
 }
 

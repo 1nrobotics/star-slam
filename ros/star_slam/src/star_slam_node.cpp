@@ -177,6 +177,7 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   pnh.param("localization/max_speed", p.max_speed, p.max_speed);
   pnh.param("localization/max_turn_deg", p.max_turn_deg, p.max_turn_deg);
   pnh.param("localization/resume_max_gap", p.resume_max_gap, p.resume_max_gap);
+  pnh.param("localization/restart_gap", p.restart_gap, p.restart_gap);
   pnh.param("localization/growth_accel", p.growth.accel, p.growth.accel);
   pnh.param("localization/growth_gyro_deg", p.growth.gyro_deg, p.growth.gyro_deg);
   pnh.param("localization/growth_per_m", p.growth.drift_per_m, p.growth.drift_per_m);
@@ -289,6 +290,7 @@ class Node {
       if (loc_) {
         loc_.reset();
         loc_.reset(new Localizer(loc_prm_, map_, initial_, initial_given_));
+        loc_->odometry_failed(LocReason::time_jump);
         smoother_ = CorrectionSmoother(smooth_prm_);
         have_correction_ = false;
         pending_correction_ = 0;
@@ -381,6 +383,7 @@ class Node {
 
   void onScanLoc(const nav_msgs::OdometryConstPtr &odom, const pcl::PointCloud<pcl::PointXYZI> &scan,
                  const Cloud::Ptr &cloud, const Pose &T, double stamp) {
+    if (loc_->without_imu(stamp)) return;
     gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
     loc_->set_odom_gravity(gravity_.result().best());
     watch_.on_scan(steady());
@@ -471,15 +474,19 @@ class Node {
     // map keyframes near it, which are at the right height.
     const Pose P = make_pose(Eigen::Quaterniond(o.orientation.w, o.orientation.x, o.orientation.y, o.orientation.z),
                              Eigen::Vector3d(o.position.x, o.position.y, o.position.z));
-    loc_->set_guess(normalized(P * last_T_.inverse()));
+    if (!loc_->set_guess(normalized(P * last_T_.inverse()))) {
+      ROS_WARN("star_slam: /initialpose ignored: FAST-LIO2 has to be started again first, restart the launch");
+      return;
+    }
     ROS_INFO_STREAM("star_slam: new guess from /initialpose at " << P.translation().transpose() << "; searching");
   }
 
   void onImu(const sensor_msgs::ImuConstPtr &m) {
-    gravity_.add_imu(m->header.stamp.toSec(),
-                     Eigen::Vector3d(m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z));
-    if (!loc_) return;
-    const InputWatch::Jump j = watch_.on_imu(m->header.stamp.toSec(), steady());
+    const double stamp = m->header.stamp.toSec();
+    const InputWatch::Jump j = loc_ ? watch_.on_imu(stamp, steady()) : InputWatch::Jump();
+    // FAST-LIO2's frame can be tilted afterwards (by 25 deg in a fault run): measured anew.
+    if (j.why != LocReason::none) gravity_ = GravityEstimator();
+    gravity_.add_imu(stamp, Eigen::Vector3d(m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z));
     if (j.why == LocReason::none) return;
     ROS_WARN_STREAM("star_slam: " << to_string(j.why) << " after " << std::fixed << j.from << ", " << j.gap
                     << " s without measurements: FAST-LIO2's pose is not trusted any more");
@@ -588,11 +595,15 @@ class Node {
       const LocStats l = loc_->stats();
       shown_state_ = l.state;
       shown_reason_ = l.reason;
+      if (l.restart_needed)
+        ROS_ERROR_STREAM_THROTTLE(10, "star_slam: lost for good (" << to_string(l.reason)
+                                  << "): FAST-LIO2's odometry is not used any more, restart the launch");
       if (l.guided && l.confirm_left < 0 && l.guess_searches >= 5)
         ROS_WARN_STREAM_THROTTLE(10, "star_slam: nothing fits within " << loc_prm_.search_radius << " m of the given pose after "
                                  << l.guess_searches << " searches; give another one on /initialpose");
       s << "{\"mode\": \"star\", \"localization\": true, \"loc_state\": \"" << to_string(l.state)
-        << "\", \"reason\": \"" << to_string(l.reason) << "\", \"poses\": " << poses_ << ", \"published\": " << published_ << ", \"clouds\": " << clouds_
+        << "\", \"reason\": \"" << to_string(l.reason) << "\", \"restart_needed\": "
+        << (l.restart_needed ? "true" : "false") << ", \"poses\": " << poses_ << ", \"published\": " << published_ << ", \"clouds\": " << clouds_
         << ", \"rate_hz\": " << recent_.size() / kWindow << ", \"age_s\": ";
       if (last_wall_ < 0) s << "null"; else s << now - last_wall_;
       s << ", \"max_step_m\": " << step << ", \"keyframes\": " << l.keyframes << ", \"queue\": " << l.queue

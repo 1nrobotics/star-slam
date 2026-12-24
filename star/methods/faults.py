@@ -43,6 +43,9 @@ SCENARIOS |= {
     "imu_1s_then_stop_128": {"drop": [["imu", 128, 1]]},
     "imu_1s_standing_75": {"drop": [["imu", 75, 1]]},
     "imu_1s_soon_after_localizing_30": {"drop": [["imu", 30, 1]]},
+    # where 1 s made FAST-LIO2 run away half a minute later
+    "imu_0.5s_at_30": {"drop": [["imu", 30, 0.5]]},
+    "imu_0.5s_at_39": {"drop": [["imu", 39, 0.5]]},
     "lidar_30s_at_95": {"drop": [["lidar", 95, 30]]},
     "crash_fast_lio": {"kill": [100, "fastlio_mapping"], "exit": NODE_ENDED},
     "crash_star_slam": {"kill": [100, "star_slam_node"], "exit": NODE_ENDED},

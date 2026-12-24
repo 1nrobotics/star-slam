@@ -136,13 +136,15 @@ def main():
     args = ap.parse_args()
     fault = Fault(json.loads(args.scenario), args.reference, args.out)
     sc = fault.sc
+    node_dir = os.path.join(args.out, "star_slam")  # matches.txt says why a pose was taken or not
+    os.makedirs(node_dir)
     log = open(os.path.join(args.out, "star_slam.log"), "w")
     procs = [subprocess.Popen(["roscore"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
     try:
         wait_master()
         launch = subprocess.Popen(
             ["rosrun", "star_slam", "star_slam_launch", "mode:=star", f"config:={args.config}",
-             f"backend_config:={args.backend_config}", f"map_dir:={args.map_dir}"],
+             f"backend_config:={args.backend_config}", f"map_dir:={args.map_dir}", f"out_dir:={node_dir}"],
             stdout=log, stderr=subprocess.STDOUT, cwd=args.out)
         procs.append(launch)
         rospy.init_node("star_fault", disable_signals=True)

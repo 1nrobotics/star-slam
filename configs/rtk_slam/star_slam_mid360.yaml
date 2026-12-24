@@ -108,7 +108,8 @@ star_slam:
         confirm_matches: 2         # [star] a found pose is taken only when this many keyframes after it, each predicted
         confirm_trans: 0.3         # [star] m    with the match before, match with a correction this small
         confirm_rot_deg: 2.0       # [star] deg  (chosen, not measured)
-        confirm_path: 5.0          # [star] m; ... and, unless found around a given guess, after this much travel. When
+        confirm_path: 5.0          # [star] m; ... and, unless found around a given guess, after matching along this much
+                                   #        new path (going back over the same ground does not count). When
                                    #        the robot is outside the map no rival shows that a place is wrong. 10 m
                                    #        refuses more wrong ones, but a third of the right starts took over 25 s
         lost_after: 10             # [star] keyframes (~10 s moving) without a match: localized -> lost ...

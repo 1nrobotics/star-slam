@@ -11,6 +11,8 @@
 // cut=R            takes the map keyframes within R m of the run's path during the trial (from the
 //                  reference) out of the map: the robot is where the map has nothing, whatever is
 //                  published is wrong
+// wrong_deg=A      a pose within 0.5 m of the reference whose orientation is off by more than A deg is
+//                  counted apart (default 5: about 0.5 m at a point 6 m away)
 // after=N          follows a trial for up to N scans more once localized, or to its end (stop=0)
 // OUT_DIR/<n>/     the localizer's files of trial n
 //
@@ -18,6 +20,7 @@
 // machine's speed; `search_ms` tells what the first search took.
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -42,7 +45,7 @@ int main(int argc, char **argv) {
   std::map<std::string, double> opt{{"step", 30}, {"scans", 80}, {"threads", 6}, {"ref", 1}, {"global", 1},
                                     {"min_score", 0.5}, {"yaw", 2}, {"res", 0.5}, {"candidates", 20}, {"range", 25},
                                     {"stop", 1}, {"rel", 0.8}, {"points", 500}, {"radius", 5},
-                                    {"cut", 0}, {"after", 0}};
+                                    {"cut", 0}, {"after", 0}, {"wrong_deg", 5}};
   for (int i = 5; i < argc; i++) {
     const std::string a = argv[i];
     const size_t e = a.find('=');
@@ -115,8 +118,11 @@ int main(int argc, char **argv) {
   prm.bbs.candidates = opt["candidates"];
   std::atomic<size_t> next{0};
   std::mutex mu;
-  int right = 0, wrong = 0;
-  printf("# trial start_s localized_after_s searches found err_m err_deg max_err_m path_m search_ms lost_at_s end_s\n");
+  // Localized trials by their largest errors: right, wrong place, right place but wrong heading. The
+  // angle is that of the whole rotation, not of the yaw alone.
+  int right = 0, wrong = 0, turned = 0, both = 0;
+  std::vector<double> right_deg;
+  printf("# trial start_s localized_after_s searches found err_m err_deg max_err_m path_m search_ms lost_at_s end_s max_err_deg\n");
   // The map without what lies around the run's path in scans [s0, s1).
   auto without = [&](size_t s0, size_t s1) {
     std::vector<Eigen::Vector3d> at;
@@ -144,7 +150,7 @@ int main(int argc, char **argv) {
       }
       Localizer loc(prm, m, m->keyframes.front().pose, false);
       loc.set_odom_gravity(own.gravity.down_init);
-      double at = -1, et = -1, er = -1, worst = 0, path = 0, ms = 0, lost_at = -1, end = 0;
+      double at = -1, et = -1, er = -1, worst = 0, worst_deg = 0, path = 0, ms = 0, lost_at = -1, end = 0;
       for (size_t i = s0; i < (at < 0 ? s1 : s2); i++) {
         end = fr[i].t - fr[s0].t;
         pcl::PointCloud<pcl::PointXYZI> c;
@@ -167,6 +173,7 @@ int main(int argc, char **argv) {
             a = Eigen::AngleAxisd(d.linear()).angle() * 180 / M_PI;
           }
         worst = std::max(worst, e);
+        worst_deg = std::max(worst_deg, a);
         if (at < 0) {
           at = fr[i].t - fr[s0].t;
           et = e;
@@ -179,8 +186,11 @@ int main(int argc, char **argv) {
       loc.finish(d);
       const LocStats st = loc.stats();
       std::lock_guard<std::mutex> lk(mu);
-      if (at >= 0) (worst < 0.5 ? right : wrong)++;
-      printf("%zu %.0f %.1f %d %d %.3f %.2f %.3f %.1f %.0f %.1f %.1f\n", n, fr[s0].t - fr[0].t, at, st.searches, st.found, et, er, worst, path, ms, lost_at, end);
+      const bool heading = worst_deg <= opt["wrong_deg"];
+      if (at >= 0) (worst >= 0.5 ? wrong : heading ? right : turned)++;
+      if (at >= 0 && worst >= 0.5 && !heading) both++;
+      if (at >= 0 && worst < 0.5 && heading) right_deg.push_back(worst_deg);
+      printf("%zu %.0f %.1f %d %d %.3f %.2f %.3f %.1f %.0f %.1f %.1f %.2f\n", n, fr[s0].t - fr[0].t, at, st.searches, st.found, et, er, worst, path, ms, lost_at, end, worst_deg);
       fflush(stdout);
     }
   };
@@ -188,8 +198,14 @@ int main(int argc, char **argv) {
   for (int i = 0; i < int(opt["threads"]); i++) th.emplace_back(work);
   for (auto &t : th) t.join();
   const int n = starts.size() - skipped;
-  printf("== %d starts: %d right, %d wrong (> 0.5 m), %d not localized within %.0f scans", n, right, wrong,
-         n - right - wrong, opt["scans"]);
+  printf("== %d starts: %d right, %d wrong (> 0.5 m), %d right place but wrong heading (> %.0f deg), %d not localized within %.0f scans",
+         n, right, wrong, turned, opt["wrong_deg"], n - right - wrong - turned, opt["scans"]);
   printf(skipped ? "; %d skipped, less than 10 map keyframes left\n" : "\n", skipped);
+  if (opt["ref"] > 0 && wrong) printf("== of the %d wrong ones %d also have a wrong heading\n", wrong, both);
+  if (!right_deg.empty()) {
+    std::sort(right_deg.begin(), right_deg.end());
+    printf("== largest rotation error of a right one: median %.2f deg, worst %.2f deg\n", right_deg[right_deg.size() / 2],
+           right_deg.back());
+  }
   return 0;
 }

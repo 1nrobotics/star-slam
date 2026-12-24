@@ -74,9 +74,10 @@ struct LocalizerParams {
   int confirm_matches = 2;
   double confirm_trans = 0.3;        // [m]
   double confirm_rot_deg = 2.0;
-  // ... and, unless it was found around a given guess, only this far along FAST-LIO2's path from
-  // where it was found: the next keyframes still see the same walls. A confirmation that only fails
-  // to hold all directions neither counts nor starts over.
+  // ... and, unless it was found around a given guess, only after matching along this much new path:
+  // the next keyframes still see the same walls. Stretches without such a match do not count, nor
+  // does going back over the same ground (Candidate). A confirmation that only fails to hold all
+  // directions neither counts nor starts over.
   double confirm_path = 5.0;         // [m]
   int lost_after = 10;               // localized -> lost after this many keyframes without a match ...
   double probation_path = 15.0;      // [m] ... during this much path after `localized`: after
@@ -108,7 +109,7 @@ struct LocStats {
   double sigma_rot = 0;              // [rad]
   bool guided = false;               // searching around a given guess (not in the whole map)
   int guess_searches = 0;            // ... searches since it was given
-  double confirm_left = -1;          // [m] a place was found: path left before `localized` (-1: none)
+  double confirm_left = -1;          // [m] a place was found: new path left before `localized` (-1: none)
 };
 
 class Localizer {
@@ -190,9 +191,10 @@ class Localizer {
   // One registration of the keyframe cloud `src` posed at map_T_body `predicted`, with the checks
   // for its kind.
   MatchLog match(int k, char kind, const Cloud::Ptr &src, const Pose &predicted) const;
-  // What a search may find when lost because of `lost_sigma`: until then the matches agreed, so the
-  // place found differs from the predicted pose by at most distinct_* plus 3 sigma, per direction. No
-  // limit along a direction whose sigma has reached the end of its growth.
+  // What a search may find, and a confirmation may correct it to, when lost because of `lost_sigma`:
+  // until then the matches agreed, so the place found differs from the predicted pose by at most
+  // distinct_* plus 3 sigma, per direction. No limit along a direction whose sigma has reached the
+  // end of its growth.
   struct Gate {
     bool on = false;
     Pose predicted = Pose::Identity();
@@ -230,10 +232,17 @@ class Localizer {
   Pose guess_ = Pose::Identity();      // searching: map_T_odom guess
   bool have_guess_ = false;            // guess_ set (else: from initial_ and the first keyframe)
   bool given_ = false;                 // the guess, whichever of the two, is somebody's
-  int pending_ = 0;                    // > 0: a search found map_T_odom = pending_T_; matches so far
+  // What a search found, until enough keyframes confirm it.
+  struct Candidate {
+    int matches = 0;                   // so far, the search's included (0: no candidate)
+    Pose map_T_odom = Pose::Identity();
+    double needed = 0, seen = 0;       // [m] new path to match along, and matched along so far
+    double path = 0;                   // ... of the last keyframe tried
+    std::vector<Eigen::Vector3d> at;   // positions of the matched keyframes (odom frame)
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+  };
+  Candidate pending_;
   double full_stamp_ = -1;             // keyframe time of the last match that held all 6 directions
-  Pose pending_T_ = Pose::Identity();
-  double confirm_at_ = 0;              // ... path from which it may be `localized`
   double localized_at_ = 0;            // path when last found
   bool doubtful_ = false;              // lost during `probation_path`: the pose may never have been right
   bool lost_by_sigma_ = false;         // lost: because of `lost_sigma`, not of missing matches

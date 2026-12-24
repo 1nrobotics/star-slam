@@ -21,6 +21,14 @@ star build
 
 改了 `docker/`、`patches/` 或 submodule 之后必须重做。完成标志：命令返回 0。
 
+构建时会跑 `star_slam_selftest`。改了 `localizer.cpp` 或它的参数以后，再手动跑一次扩展测试（约 10 分钟，机器忙时更久，结束前可能没有输出）：
+
+```bash
+docker run --rm star-slam:dev rosrun star_slam star_slam_selftest extended
+```
+
+它在 20 个随机种子的「别处的地图」里搜索，都不该接受；另有一条 `known issue`（人给的初值错 9 m 会定在错的地方），是已知的失败，不算不通过。打印 `GONE` 表示它不再出现，去改 [docs/false_localization_plan.md](../../docs/false_localization_plan.md) 第 8.3 节。
+
 ## 2. 取数据
 
 ```bash

@@ -175,6 +175,7 @@ localization_office_20261224-160210   在线   地图 office   已运行 12:31
 | `star refine hba 运行` | `star-slam experiment refine 运行`（`--name` → `--run-id`，其他选项不变） |
 | `star eval 运行 ...` | `star-slam eval 运行 ...`（选项不变） |
 | `star report 运行 ...` | `star-slam report 运行 ...`（选项不变） |
+| `star faults --map 运行` | `star-slam faults --map 运行`（选项不变）。设计确认以后才加的命令 |
 | `star fetch 数据集 ...` | `star-slam dataset fetch 数据集 ...`（选项不变） |
 | `star convert 源 目标 ...` | `star-slam dataset convert 源 目标 ...`（选项不变） |
 | 选项 `--name`（运行编号） | `--run-id` |

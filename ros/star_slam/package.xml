@@ -17,4 +17,5 @@
   <depend>tf2_ros</depend>
   <depend>message_filters</depend>
   <depend>pcl_conversions</depend>
+  <depend>topic_tools</depend>
 </package>

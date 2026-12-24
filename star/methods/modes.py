@@ -27,6 +27,7 @@ from ..paths import REPO_ROOT
 from . import fast_lio, prior_map, star_slam, voxel_slam
 from .fast_lio import git_rev
 
+NODE_ENDED = 3  # exit code of docker/ros/run_mode.py: a node ended by itself
 MODES = {
     "slam": {"config": voxel_slam.DEFAULT_CONFIG, "config_name": "voxel_slam_config.yaml",
              "upstream": "Voxel-SLAM", "commit_key": "voxel_slam_commit"},
@@ -140,10 +141,22 @@ def export_star(out: Path) -> dict:
     return s
 
 
+def _check(rc: int, cmd: list[str]) -> None:
+    """A run in which a node ended by itself is still exported (`node_ended` in its info)."""
+    if rc not in (0, NODE_ENDED):
+        raise subprocess.CalledProcessError(rc, cmd)
+
+
 def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
     info = json.loads((out / "run_info.json").read_text())
     print("exporting trajectories and map ...")
-    info["export"] = _export(mode, out, snap)
+    try:
+        info["export"] = _export(mode, out, snap)
+    except Exception as e:
+        if not info.get("node_ended"):
+            raise
+        info["export"] = {"error": f"{type(e).__name__}: {e}"}  # what the node would have written is missing
+        keep_record = True
     info["trajectory"] = {f.stem: export.traj_stats(f) for f in sorted(out.glob("traj_*.tum"))}
     (out / "run_info.json").write_text(json.dumps(info, indent=2))
     if not keep_record:
@@ -167,7 +180,7 @@ def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None,
             "--start", str(start)] + _container_args(mode, out)
     if (mode == "lio") if record_cloud is None else record_cloud:
         cmd.append("--record-cloud")
-    subprocess.run(cmd, check=True)
+    _check(subprocess.run(cmd).returncode, cmd)
     return _finish(mode, out, keep_record, snap=True)
 
 
@@ -198,6 +211,5 @@ def live(mode: str, out: Path, image: str, config: Path | None = None, record_ra
     finally:
         for s, h in old.items():
             signal.signal(s, h)
-    if rc != 0:
-        raise subprocess.CalledProcessError(rc, cmd)
+    _check(rc, cmd)
     return _finish(mode, out, keep_record=True, snap=False)

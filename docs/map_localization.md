@@ -102,7 +102,7 @@
 | TF `map → odom` | `localized` 以后（`lost` 时保持最后的值） | 地图匹配的修正量，每次接受一个匹配会变 |
 | `/star_slam/odometry` | `localized` 以后 | `map → imu`，随修正跳变；`frame_id` 是 `map` |
 | `/star_slam/cloud_registered` | `localized` 以后 | 当前扫描在地图系 |
-| `/star_slam/status` | 一直有 | 原有字段 + `loc_state`、`matches`（接受 / 尝试）、`last_match_age_s`、`dist_since_match_m`、`last_correction_m` |
+| `/star_slam/status` | 一直有 | 原有字段 + `loc_state`（各个值的意思见 [modes.md](modes.md)）、`reason`、`matches`（接受 / 尝试）、`last_match_age_s`、`dist_since_match_m`、`last_correction_m` |
 
 - 坐标系名是参数 `map_frame`（默认 `map`）、`odom_frame`（默认 `odom`）、`body_frame`（默认 `imu`）。
 - 定位模式不写新地图，地图目录只读。

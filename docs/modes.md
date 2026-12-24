@@ -103,10 +103,24 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 | TF `map → odom` | 地图匹配的修正量，定位上以后才有；跟丢时保持最后的值 |
 | `/star_slam/odometry`、`/star_slam/cloud_registered` | 在 `map` 系，定位上以后才发。小的修正按最多 0.1 m/s、2°/s 走完；大于 0.3 m 或 3° 的一步到位。**协方差**表示在地图里有多不确定（`map` 系的轴，ROS 的顺序）：匹配约束不住的方向会随时间变大，走廊里就是沿走廊的方向。下游应当看它，不要只看 `loc_state` |
 | `/star_slam/correction_jump` | `geometry_msgs/TransformStamped`，`新_T_旧`（`map` 系）：修正一步到位时发一条，下游据此清掉旧的局部规划。第一次定位上不发 |
-| `/star_slam/status` | `loc_state`（`searching` / `localized` / `lost`）、`matches`（接受 / 尝试）、`searches`（找到 / 搜索）、`lost`、`misses`、`guided`（正在给定的初值附近搜索）、`confirm_left_m`（找到了一个位置，还要多少对得上的新路程才 `localized`；没有时是 `null`）、`last_match_age_s`、`dist_since_match_m`、`last_correction_m`；`pending_correction_m`（还没走完的修正）、`jumps`（一步到位的次数）、`constrained`（上次接受的匹配约束住几个方向，满分 6）、`degenerate`（没约束住 6 个的次数）、`dist_since_full_match_m`；`sigma_m`（位置最大的标准差）、`sigma_dir`（它的方向，`map` 系）、`sigma_rot_deg`、`lost_degenerate`（因为 `sigma_m` 超过 `localization/lost_sigma` = 0.5 m 而报 `lost` 的次数）。`lost` 时位姿照样发布，但只是推算 |
+| `/star_slam/status` | `loc_state`（`searching` / `localized` / `stale` / `lost`，见下面）、`reason`（为什么不是 `localized`）、`restart_needed`（要重启 launch 才能恢复）、`interruptions`（中断次数）、`odometry_jumps`（其中里程计断开的次数）、`matches`（接受 / 尝试）、`searches`（找到 / 搜索）、`lost`、`misses`、`guided`（正在给定的初值附近搜索）、`confirm_left_m`（找到了一个位置，还要多少对得上的新路程才 `localized`；没有时是 `null`）、`last_match_age_s`、`dist_since_match_m`、`last_correction_m`；`pending_correction_m`（还没走完的修正）、`jumps`（一步到位的次数）、`constrained`（上次接受的匹配约束住几个方向，满分 6）、`degenerate`（没约束住 6 个的次数）、`dist_since_full_match_m`；`sigma_m`（位置最大的标准差）、`sigma_dir`（它的方向，`map` 系）、`sigma_rot_deg`、`lost_degenerate`（因为 `sigma_m` 超过 `localization/lost_sigma` = 0.5 m 而报 `lost` 的次数）。`lost` 时位姿照样发布，但只是推算 |
 | 初值 | 可以不给。用参数 `localization/init_pose`，或者运行中 rviz 的 `/initialpose`（`map` 系）给。**给了**：只在它 5 m 内、所有航向上搜索，找到后再有 2 个关键帧对得上就 `localized`；附近找不到不会去搜别处，日志提示再给一个。初值要给对：给错而那里又长得像时，会定在错的地方。**没有给**：搜整张地图，找到后还要在 **5 m 的新路程**上对得上才 `localized`，停着不动、原地来回都不会定位；有两个地方分不清就一直 `searching`。规则见 [false_localization_plan.md](false_localization_plan.md)。因为退化太久而 `lost` 以后，朝向和推算差 10° 以上的地方不会被接受，机器人那时被搬走要用 `/initialpose` |
 | `/star_slam/finish` | 设了 `out_dir` 时写出逐帧位姿（地图系，最终位姿图）、本次关键帧、全部配准记录；不写新地图 |
 | `/star_slam/save_map` | 不可用（定位不建图） |
+
+`loc_state` 只有 `localized` 表示「现在的位姿可以用」。状态或原因一变就马上发一条 `status`，不等下一次定时发送。
+
+| `loc_state` | 意思 | `reason` | 下游该做什么 |
+|---|---|---|---|
+| `searching` | 还没有定位上 | 空 | 等；久了就给初值 |
+| `localized` | 位姿可用 | 空 | — |
+| `stale` | 没有新数据，或者数据刚断过，还没有和地图对上 | `no_lidar`、`no_imu`：0.5 s 没有收到雷达 / IMU 消息；`no_odometry`：有输入，但 FAST-LIO2 没有输出；`imu_gap`：IMU 断开过 0.3–0.6 s，下一帧还没有来 | 停下来等 |
+| `lost` | 有数据，但不知道在哪里；正在找，除非 `restart_needed` | `imu_gap`、`time_jump`：里程计断开，断开前的位姿只拿来在附近搜；`misses`：连续 10 个关键帧对不上；`shifted`：3 次匹配都很好、修正一致，但比允许的大，说明里程计跳了；`sigma`：退化太久 | 停下来；`restart_needed` 时重启 launch，否则久了就给初值 |
+
+- 只断雷达：恢复后有 1 个关键帧对得上就回到 `localized`；这期间推算差出约 2 m 以上时，3 个关键帧后报 `lost`，要重新定位（断 10 s 的 3 次里有 2 次）。
+- IMU 断开 0.3–0.6 s：马上 `lost`。先在断开前的位姿附近搜，找到后再有 2 个关键帧对得上就 `localized`，不用再走 5 m。刚定位上不到 15 m 就断了，按没有初值处理。
+- **IMU 断开超过 0.6 s，或者时间戳跳变：`lost`，不会自己恢复，要重启 launch。** `status` 里 `restart_needed` 是 `true`，日志每 10 s 报一次错，`/initialpose` 也不接受。原因是 FAST-LIO2 这时可能先和地图对得上，约半分钟后再跑飞（[localization_lifecycle_plan.md](localization_lifecycle_plan.md) 第 6 节）。自动重启是第二批的内容，还没有做。
+- 按到达的时间判断，所以离线回放要接近 1 倍速。
 
 ## 4. 离线验证走同一条路径
 

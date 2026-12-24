@@ -58,6 +58,10 @@ class CorrectionSmoother {
     return s;
   }
 
+  // FAST-LIO2's pose went from `last` to `odom` in one step while the robot stayed about where it was:
+  // the published pose stays, which is not a jump of the correction.
+  void odometry_jumped(const Pose &last, const Pose &odom) { pub_ = normalized(pub_ * last * odom.inverse()); }
+
  private:
   SmootherParams prm_;
   bool have_ = false;

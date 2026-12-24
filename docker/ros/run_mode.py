@@ -20,6 +20,8 @@ Outputs in --out: record.bag (/star_slam/odometry, /star_slam/status, optionally
 resources.csv (the upstream node; star: also resources_backend.csv), star_slam.log,
 run_info.json, and what the nodes write themselves (voxel_slam/<session>/..., fast_lio/Log/...,
 star: star_slam/ with the back end's poses, keyframes, loops, timing and map.pcd).
+
+Exit code 3: a node ended by itself; `node_ended` in run_info.json says which one.
 """
 import argparse
 import json
@@ -27,6 +29,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 import types
@@ -42,6 +45,7 @@ from std_srvs.srv import Trigger
 
 from run_fast_lio import RECORD_TOPICS, sample_resources, stop, wait_master
 
+NODE_ENDED = 3  # exit code of star_slam_launch and of this script: a node ended by itself
 UPSTREAM = {"slam": {"process": "voxelslam", "section": "General"},
             "lio": {"process": "fastlio_mapping", "section": "common"},
             "star": {"process": "fastlio_mapping", "section": "common", "backend": "star_slam_node"}}
@@ -59,6 +63,25 @@ def node_pid(launch, name, timeout=30.0):
             pass
         time.sleep(0.2)
     raise RuntimeError(f"{name} did not start; see star_slam.log")
+
+
+def wait_finish_service(launch, log_name, timeout=60.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if launch.poll() is not None:
+            raise SystemExit(node_ended(log_name) or f"the launch file did not start; see {log_name}")
+        try:
+            return rospy.wait_for_service("/star_slam/finish", timeout=1)
+        except rospy.ROSException:
+            pass
+    raise SystemExit(f"/star_slam/finish did not appear within {timeout:.0f} s; see {log_name}")
+
+
+def node_ended(log_name):
+    """What star_slam_launch says about a node that ended by itself, or None."""
+    with open(log_name, errors="ignore") as f:
+        found = re.findall(r"^star_slam_launch: (node ended by itself: .*)$", f.read(), re.M)
+    return found[-1] if found else None
 
 
 def state_files(save_path, bagname):
@@ -138,7 +161,7 @@ def main():
             launch_args += [f"backend_config:={args.backend_config}", f"out_dir:={backend_dir}", "record_realtime:=true"]
             if args.map_dir:
                 launch_args.append(f"map_dir:={args.map_dir}")
-        launch = subprocess.Popen(["roslaunch", "star_slam", "star_slam.launch"] + launch_args,
+        launch = subprocess.Popen(["rosrun", "star_slam", "star_slam_launch"] + launch_args,
                                   stdout=log, stderr=subprocess.STDOUT, cwd=args.out)
         procs.append(launch)
         rospy.init_node("star_runner", anonymous=True, disable_signals=True)
@@ -152,7 +175,7 @@ def main():
             count["status"] = m.data
         rospy.Subscriber("/star_slam/odometry", Odometry, on_odom, queue_size=1000)
         rospy.Subscriber("/star_slam/status", String, on_status, queue_size=1)
-        rospy.wait_for_service("/star_slam/finish", timeout=60)
+        wait_finish_service(launch, log.name)
         upstream = types.SimpleNamespace(pid=node_pid(launch, UPSTREAM[args.mode]["process"]))
 
         rec_topics = ["/star_slam/odometry", "/star_slam/status"]
@@ -233,9 +256,13 @@ def main():
         stop(rec)
         result.update(odometry_received=count["n"], launch_exit=launch.returncode, signals=signals["n"],
                       status=json.loads(count["status"]) if count["status"] else None)
+        if launch.returncode == NODE_ENDED:
+            result["node_ended"] = node_ended(log.name)
         with open(os.path.join(args.out, "run_info.json"), "w") as f:
             json.dump(result, f, indent=2)
         print(json.dumps(result, indent=2), flush=True)
+        if launch.returncode == NODE_ENDED:
+            return NODE_ENDED
     finally:
         for p in procs:
             stop(p, timeout=10)
@@ -245,4 +272,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

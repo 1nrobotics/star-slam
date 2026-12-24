@@ -155,7 +155,7 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 
 `star` 模式不设 `out_dir` 时不写任何文件（`finish` 只做最后的优化）；设了的话，`finish` 和 Ctrl-C 退出时写出逐帧位姿、关键帧、回环、耗时、`map.pcd` 和地图目录 `map/`（以后在上面定位用，[map_localization.md](map_localization.md)）。运行中要存地图就调 `rosservice call /star_slam/save_map`。
 
-在存好的地图里定位：launch 加 `map_dir:=<地图目录>`（离线 `star run star --map <建图的运行>`）。默认假定从建图的起点出发；不是的话在 rviz 里用 2D Pose Estimate 给一个大致位置（5 m、任意航向内），或者设 `localization/init_pose`。定位上之前不发 `/star_slam/odometry`，看 `/star_slam/status` 的 `loc_state`。`star live star` 会设成运行目录下的 `star_slam/`。
+在存好的地图里定位：launch 加 `map_dir:=<地图目录>`（离线 `star run star --map <建图的运行>`）。不给初值时搜整张地图，找到后还要再走约 5 m 才 `localized`，机器人停着不动不会定位。知道大致位置时用 `localization/init_pose` 或者 rviz 的 2D Pose Estimate（`/initialpose`）给出来：只在它 5 m 内、所有航向上搜，不用走 5 m；给错了可能定在错的地方。定位上之前不发 `/star_slam/odometry`，看 `/star_slam/status` 的 `loc_state`。`star live star` 会设成运行目录下的 `star_slam/`。
 
 坐标系名（默认 `world`、`imu`）和是否发布 TF 可以用这个 launch 的参数改；`star live` 没有开放这几个参数。两个上游自己还会发布 TF `camera_init → aft_mapped`（Voxel-SLAM）和 `camera_init → body`（FAST-LIO2），机器人的 TF 树里不要有同名的坐标系。
 
@@ -218,7 +218,7 @@ star run lio  --bag ~/star_data/runs/<名字>/raw.bag --name <名字>_lio_offlin
 | `lio` 世界系不按重力摆正 | 见第 7 节 |
 | 里程计消息里没有速度 | 两个上游的原生输出都没有 |
 | Voxel-SLAM 内存随时长增长（15 分钟的序列约 2 GB），并且一直往磁盘写逐帧点云（145 s 约 42 MB） | 长时间运行要先评估 |
-| 没有地图复用和重定位 | 每次开机都是新的世界系 |
+| 在存好的地图里定位只有 `star` 模式有，而且没有在真机上试过 | 见第 6 节；传感器中断、进程重启时会怎样见 [localization_lifecycle_plan.md](localization_lifecycle_plan.md)。不加载地图时，每次开机都是新的世界系 |
 
 需要你确认：
 

@@ -22,6 +22,8 @@ run_info.json, and what the nodes write themselves (voxel_slam/<session>/..., fa
 star: star_slam/ with the back end's poses, keyframes, loops, timing and map.pcd).
 
 Exit code 3: a node ended by itself; `node_ended` in run_info.json says which one.
+Exit code 4: star, mapping: FAST-LIO2's odometry has failed (docs/mapping_failure.md). The run ends
+there, with the map up to the failure; `mapping_failed` in run_info.json is the reason.
 """
 import argparse
 import json
@@ -46,6 +48,7 @@ from std_srvs.srv import Trigger
 from run_fast_lio import RECORD_TOPICS, sample_resources, stop, wait_master
 
 NODE_ENDED = 3  # exit code of star_slam_launch and of this script: a node ended by itself
+MAPPING_FAILED = 4
 UPSTREAM = {"slam": {"process": "voxelslam", "section": "General"},
             "lio": {"process": "fastlio_mapping", "section": "common"},
             "star": {"process": "fastlio_mapping", "section": "common", "backend": "star_slam_node"}}
@@ -82,6 +85,12 @@ def node_ended(log_name):
     with open(log_name, errors="ignore") as f:
         found = re.findall(r"^star_slam_launch: (node ended by itself: .*)$", f.read(), re.M)
     return found[-1] if found else None
+
+
+def mapping_failed(status):
+    """Why mapping has failed according to a /star_slam/status message, or None."""
+    s = json.loads(status) if status else {}
+    return s["reason"] if s.get("state") == "failed" else None
 
 
 def state_files(save_path, bagname):
@@ -173,6 +182,8 @@ def main():
 
         def on_status(m):
             count["status"] = m.data
+            if mapping_failed(m.data):
+                done.set()
         rospy.Subscriber("/star_slam/odometry", Odometry, on_odom, queue_size=1000)
         rospy.Subscriber("/star_slam/status", String, on_status, queue_size=1)
         wait_finish_service(launch, log.name)
@@ -258,11 +269,15 @@ def main():
                       status=json.loads(count["status"]) if count["status"] else None)
         if launch.returncode == NODE_ENDED:
             result["node_ended"] = node_ended(log.name)
+        if mapping_failed(count["status"]):
+            result["mapping_failed"] = mapping_failed(count["status"])
         with open(os.path.join(args.out, "run_info.json"), "w") as f:
             json.dump(result, f, indent=2)
         print(json.dumps(result, indent=2), flush=True)
         if launch.returncode == NODE_ENDED:
             return NODE_ENDED
+        if "mapping_failed" in result:
+            return MAPPING_FAILED
     finally:
         for p in procs:
             stop(p, timeout=10)

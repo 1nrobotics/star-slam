@@ -56,6 +56,10 @@ struct PriorMap {
   std::vector<MapEdge, Eigen::aligned_allocator<MapEdge>> edges;
   Gravity gravity;
   double keyframe_voxel = 0;  // [m] voxel of the keyframe clouds
+  // Not empty: the odometry failed during mapping (mapping_check.h) at this sensor time; the map ends
+  // before it.
+  std::string failure;
+  double failure_time = 0;
 };
 
 // Creates `dir` (and dir/clouds) if needed and writes map.json, keyframes.txt, clouds/, graph.txt.

@@ -52,6 +52,14 @@ bool json_number(const std::string &js, const std::string &key, double *v) {
   return static_cast<bool>(s >> *v);
 }
 
+bool json_word(const std::string &js, const std::string &key, std::string *v) {
+  const std::string head = "\"" + key + "\": \"";
+  const size_t k = js.find(head);
+  if (k == std::string::npos) return false;
+  *v = js.substr(k + head.size(), js.find('"', k + head.size()) - k - head.size());
+  return true;
+}
+
 bool json_vec(const std::string &js, const std::string &key, Eigen::Vector3d *v) {
   const size_t k = js.find("\"" + key + "\": [");
   if (k == std::string::npos) return false;
@@ -76,6 +84,8 @@ bool save_map(const std::string &dir, const PriorMap &map, std::string *err) {
      << "  \"keyframes\": " << map.keyframes.size() << ",\n"
      << "  \"edges\": " << map.edges.size() << ",\n"
      << "  \"keyframe_voxel\": " << map.keyframe_voxel << ",\n"
+     << "  \"failure\": \"" << map.failure << "\",\n"
+     << "  \"failure_time\": " << map.failure_time << ",\n"
      << "  \"gravity_down\": ";
   write_vec(js, g.down);
   js << ",\n  \"gravity_samples\": " << g.samples << ",\n  \"gravity_mean_norm\": " << g.mean_norm
@@ -123,6 +133,8 @@ bool load_map(const std::string &dir, PriorMap *map, std::string *err) {
     return false;
   }
   json_number(j, "keyframe_voxel", &map->keyframe_voxel);
+  json_word(j, "failure", &map->failure);  // not in maps from before 2026-12-25
+  json_number(j, "failure_time", &map->failure_time);
   json_vec(j, "gravity_down", &map->gravity.down);
   json_vec(j, "gravity_down_init", &map->gravity.down_init);
   if (json_number(j, "gravity_samples", &v)) map->gravity.samples = v;

@@ -20,9 +20,11 @@ import time
 import rosbag
 import rospy
 from nav_msgs.msg import Odometry
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from run_fast_lio import RECORD_TOPICS, sample_resources, stop, wait_master
+from run_mode import mapping_failed
 
 NODE = os.environ.get("STAR_SLAM_NODE")  # development: path of a node built outside the image
 
@@ -54,7 +56,7 @@ def main():
         subprocess.run(["rosparam", "set", "/star_slam/out_dir", sdir], check=True)
         subprocess.run(["rosparam", "set", "/star_slam/record_realtime", "true"], check=True)
         rospy.init_node("star_runner", anonymous=True, disable_signals=True)
-        count = {"odom": 0, "out": 0, "last": time.time()}
+        count = {"odom": 0, "out": 0, "last": time.time(), "status": None}
 
         def on(key):
             def cb(_):
@@ -63,6 +65,7 @@ def main():
             return cb
         rospy.Subscriber("/Odometry", Odometry, on("odom"), queue_size=1000)
         rospy.Subscriber("/star_slam/odometry", Odometry, on("out"), queue_size=1000)
+        rospy.Subscriber("/star_slam/status", String, lambda m: count.update(status=m.data), queue_size=1)
 
         def watch(proc, name):
             th = threading.Thread(target=sample_resources, args=(proc, os.path.join(args.out, name), halt))
@@ -79,8 +82,14 @@ def main():
         t_play = time.time()
         # Wait after advertising, or the back end misses the first one or two messages, which
         # shifts every keyframe boundary and makes two replays of one bag differ.
-        subprocess.run(["rosbag", "play", "--quiet", "-r", str(args.rate), "-d", "2", src, "--topics"] + RECORD_TOPICS,
-                       check=True)
+        play = subprocess.Popen(["rosbag", "play", "--quiet", "-r", str(args.rate), "-d", "2", src, "--topics"]
+                                + RECORD_TOPICS)
+        procs.append(play)
+        while play.poll() is None and not mapping_failed(count["status"]):
+            time.sleep(0.2)
+        if play.poll():
+            raise SystemExit(f"rosbag play failed with exit code {play.returncode}")
+        stop(play)
         t_played = time.time()
         while time.time() - count["last"] < args.idle and back.poll() is None:
             time.sleep(0.5)
@@ -99,7 +108,7 @@ def main():
             "bag_start": bag_start, "bag_end": bag_end,
             "play_wall_s": t_played - t_play, "process_wall_s": t_done - t_play,
             "finish_wall_s": finish_s, "finish_message": resp.message,
-            "star_slam_exit": back.returncode,
+            "star_slam_exit": back.returncode, "mapping_failed": mapping_failed(count["status"]),
         }
         with open(os.path.join(args.out, "run_info.json"), "w") as f:
             json.dump(result, f, indent=2)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run one fault scenario of the localization mode inside the container (star/methods/faults.py).
+"""Run one fault scenario of localization (--map-dir) or mapping inside the container
+(star/methods/faults.py).
 
 A bag is played in real time and its two sensor topics reach the nodes through this script, which
 drops messages, shifts their stamps, kills a node or publishes a guess at given times. The state and
@@ -11,7 +12,8 @@ the poses the system reports meanwhile are compared with a reference trajectory 
     kill   [time, process]       SIGKILL
     guess  [[time, offset], ...] /initialpose at the reference pose, `offset` m off in x
 
-Outputs in --out: fault.json (the measurements), events.txt, star_slam.log.
+Outputs in --out: fault.json (the measurements), events.txt, star_slam.log, star_slam/ (mapping:
+with the map, compared scan by scan with the reference).
 """
 import argparse
 import json
@@ -31,6 +33,7 @@ from nav_msgs.msg import Odometry
 from rospy.msg import AnyMsg
 from sensor_msgs.msg import Imu
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from run_fast_lio import stop, wait_master
 from run_mode import node_ended, wait_finish_service
@@ -58,6 +61,7 @@ class Fault:
         self.localized_wall = None                 # since when `localized` has been reported
         self.wrong_s = self.wrong_max_m = self.max_err_m = self.max_err_deg = self.silent_s = 0.0
         self.wrong_spans = []
+        self.failed_wall, self.poses_after_failed = None, 0
 
     def say(self, text):
         with self.lock:
@@ -92,11 +96,13 @@ class Fault:
     def on_status(self, m):
         s = json.loads(m.data)
         with self.lock:
-            state, reason = s.get("loc_state"), s.get("reason", "")
+            state, reason = s.get("loc_state") or s.get("state"), s.get("reason", "")
             if (state, reason) == (self.state, self.reason):
                 return
             if state == "localized" and self.state != "localized":
                 self.localized_wall = time.time()
+            if state == "failed" and self.failed_wall is None:
+                self.failed_wall = time.time()
             self.state, self.reason = state, reason
             self.states.append([round(self.now, 2), state, reason])
             self.say(f"{state} {reason}")
@@ -107,6 +113,8 @@ class Fault:
         with self.lock:
             dt = min(max(t - self.pose_t, 0.0), 0.3) if self.pose_t else 0.0
             self.pose_wall, self.pose_t = wall, t
+            if self.failed_wall and wall - self.failed_wall > 0.5:
+                self.poses_after_failed += 1
             if ref is None or self.state != "localized":
                 return
             p, q = m.pose.pose.position, m.pose.pose.orientation
@@ -122,6 +130,12 @@ class Fault:
                     self.say(f"wrong while localized: {err:.2f} m")
                 self.wrong_spans[-1][1] = round(self.now, 2)
 
+    def map_error(self, scan_poses):
+        """Largest distance of a scan in the saved map from the reference [m]; None: no scans."""
+        a = np.loadtxt(scan_poses, comments="#", ndmin=2)
+        d = [math.dist(p[1:4], r[1:4]) for p in a if (r := self.truth(p[0])) is not None]
+        return round(max(d), 3) if d else None
+
     def watch_silence(self):
         """How long `localized` has been reported without a pose."""
         with self.lock:
@@ -131,8 +145,9 @@ class Fault:
 
 def main():
     ap = argparse.ArgumentParser()
-    for a in ("--scenario", "--bag", "--config", "--backend-config", "--map-dir", "--reference", "--out"):
+    for a in ("--scenario", "--bag", "--config", "--backend-config", "--reference", "--out"):
         ap.add_argument(a, required=True)
+    ap.add_argument("--map-dir")
     args = ap.parse_args()
     fault = Fault(json.loads(args.scenario), args.reference, args.out)
     sc = fault.sc
@@ -144,7 +159,8 @@ def main():
         wait_master()
         launch = subprocess.Popen(
             ["rosrun", "star_slam", "star_slam_launch", "mode:=star", f"config:={args.config}",
-             f"backend_config:={args.backend_config}", f"map_dir:={args.map_dir}", f"out_dir:={node_dir}"],
+             f"backend_config:={args.backend_config}", f"out_dir:={node_dir}"]
+            + ([f"map_dir:={args.map_dir}"] if args.map_dir else []),
             stdout=log, stderr=subprocess.STDOUT, cwd=args.out)
         procs.append(launch)
         rospy.init_node("star_fault", disable_signals=True)
@@ -185,6 +201,10 @@ def main():
                 ended = time.time()
                 fault.say("the input ended")
         launch_exit = launch.poll()
+        map_max_err = None
+        if not args.map_dir and launch_exit is None:
+            fault.say(rospy.ServiceProxy("/star_slam/finish", Trigger)().message)
+            map_max_err = fault.map_error(os.path.join(node_dir, "scan_poses.txt"))
         stop(play)
         stop(launch)
         result = {"scenario": sc, "sensor_time_s": round(fault.now, 1), "states": fault.states,
@@ -192,7 +212,8 @@ def main():
                   "wrong_spans": fault.wrong_spans, "max_err_m": round(fault.max_err_m, 3),
                   "max_err_deg": round(fault.max_err_deg, 2), "silent_s": round(fault.silent_s, 2),
                   "launch_exit": launch_exit, "exited_after_s": exited_after and round(exited_after, 1),
-                  "node_ended": node_ended(log.name)}
+                  "node_ended": node_ended(log.name),
+                  "poses_after_failed": fault.poses_after_failed, "map_max_err_m": map_max_err}
         with open(os.path.join(args.out, "fault.json"), "w") as f:
             json.dump(result, f, indent=1)
         del relays

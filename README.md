@@ -30,6 +30,7 @@
 | [docs/voxel_slam_issues.md](docs/voxel_slam_issues.md) | Voxel-SLAM 的问题：反复初始化、中途重置、不闭环 |
 | [docs/lightning_lm_notes.md](docs/lightning_lm_notes.md) | lightning-lm 对标：核实结果和探查数字（不是正式结果）。它不集成进系统，只用来对比评估 |
 | [docs/map_reuse.md](docs/map_reuse.md) | 先建图、再在图里定位：Voxel-SLAM 能做到什么，怎么用，怎么评测 |
+| [docs/mapping_failure.md](docs/mapping_failure.md) | `star` 建图时里程计失败怎么判断、怎么挡在地图外面 |
 | [docs/map_localization.md](docs/map_localization.md) | `star` 模式存地图和在固定地图上定位：设计和用法；结果在 [docs/results/map_localization.md](docs/results/map_localization.md) |
 | [docs/results/modes.md](docs/results/modes.md) | 两种模式经统一接口的验证结果，与基线对照 |
 | [docs/results/voxel_slam.md](docs/results/voxel_slam.md) | 精度报告：Voxel-SLAM、FAST-LIO2 和 RTK 的对比 |
@@ -53,9 +54,9 @@ RTK-SLAM 数据集上的结果（检查点上的 3D 均方根误差 [m]；括号
 
 机器人上的 Mid-360（公开数据集 TudoRun：Unitree Go2 四足机器人，动捕真值，8 条室内序列，10 Hz 扫描，每条 1 次运行）：和动捕轨迹比的位置 RMSE，`slam` 最终轨迹 0.005–0.009 m、实时 0.008–0.030 m，8 条都是一次初始化成功；`lio` 在 7 条上是 0.019–0.031 m，在 TudoRun08 上失败（1.04 m，重复 1 次相同；这条录像里 IMU 有 0.2 s 左右的空档）。口径和上表不同（没有官方脚本），两边的数字不能直接比。见 [docs/results/tudorun.md](docs/results/tudorun.md)。
 
-**长走廊里目前不可靠**（公开数据集 M3DGR，轮式机器人，2 条走廊序列，只有首尾真值）：Corridor01 首尾误差 `lio` 0.11 m、`star` 0.04 m、`slam` 1.25 m；Corridor02 三种模式都失败：FAST-LIO2 沿走廊打滑（`lio` 和 `star` 5 次运行里 4 次发散、1 次偏 59 m），`slam` 反复重置。带地图定位时 `star` 也会跟着走偏，约 3 m 时报 `lost`（没有打滑的长走廊里也会报），走出走廊以后不一定找得回来。见 [docs/results/m3dgr.md](docs/results/m3dgr.md)。
+**长走廊里目前不可靠**（公开数据集 M3DGR，轮式机器人，2 条走廊序列，只有首尾真值）：Corridor01 首尾误差 `lio` 0.11 m、`star` 0.04 m、`slam` 1.25 m；Corridor02 三种模式都走不完：FAST-LIO2 沿走廊打滑（`lio` 和 `star` 5 次运行里 4 次发散、1 次偏 59 m），`slam` 反复重置。2026-12-25 起 `star` 建图会发现这种情况，报错停止，打滑的部分不进地图（2 次都是）。带地图定位时 `star` 也会跟着走偏，约 3 m 时报 `lost`（没有打滑的长走廊里也会报），走出走廊以后不一定找得回来。见 [docs/results/m3dgr.md](docs/results/m3dgr.md)。
 
-`star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。两条验收序列上是 0.043–0.047 和 0.228–0.235 m（2 次；FAST-LIO2 0.044–0.046 和 0.218–0.219 m），没有超过 FAST-LIO2，目前是实验性的。
+`star_slam` 是我们自己的后端（`ros/star_slam`），接在未修改的 FAST-LIO2 后面。两条验收序列上是 0.043–0.047 和 0.228–0.235 m（2 次；FAST-LIO2 0.044–0.046 和 0.218–0.219 m），没有超过 FAST-LIO2，目前是实验性的。建图时 FAST-LIO2 的里程计失败（IMU 断开超过 0.2 s、位姿跳变、长走廊里约束不住等）就报错停止，只保留失败前的地图，见 [docs/mapping_failure.md](docs/mapping_failure.md)。
 
 ## 依赖
 

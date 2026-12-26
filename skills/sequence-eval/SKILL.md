@@ -29,7 +29,7 @@ docker run --rm star-slam:dev rosrun star_slam star_slam_selftest extended
 
 它在 20 个随机种子的「别处的地图」里搜索，都不该接受；另有一条 `known issue`（人给的初值错 9 m 会定在错的地方），是已知的失败，不算不通过。打印 `GONE` 表示它不再出现，去改 [docs/false_localization_plan.md](../../docs/false_localization_plan.md) 第 8.3 节。
 
-改了定位的状态逻辑（`localizer.cpp`、`input_watch.h`、`star_slam_node.cpp`）或 FAST-LIO2 的版本和配置以后，跑故障试验（33 个场景，每个约 2.7 分钟，全部约 90 分钟，期间机器不要有别的重负载）：
+改了定位的状态逻辑（`localizer.cpp`、`input_watch.h`、`star_slam_node.cpp`）或 FAST-LIO2 的版本和配置以后，跑故障试验（44 个场景：33 个定位、11 个建图，每个约 2.7 分钟，全部约 2 小时，期间机器不要有别的重负载）：
 
 ```bash
 star faults --map <smoke 上的 star 运行>            # 全部；--list 列出场景，--only <名字>... 只跑几个
@@ -76,6 +76,8 @@ Voxel-SLAM 的完成标志：`traj_imu.tum`（实时）、`traj_final.tum`（最
 自己录的 bag 用 `star run slam|lio --bag <文件>`：没有检查点，不能做第 4 步，只能看上面打印的统计。接实时传感器用 `star live slam|lio`，步骤和排演方法见 [docs/real_robot.md](../../docs/real_robot.md)。
 
 有节点自己退出时，`run_info.json` 里有 `node_ended`，命令以非零退出，这次运行不能用来评测。
+
+`star` 建图时里程计失败的，`run_info.json` 里有 `mapping_failed`（原因），运行提前结束，命令以非零退出，轨迹和地图只到失败之前（[docs/mapping_failure.md](../../docs/mapping_failure.md)）。这样的运行如实记成失败，不要拿剩下的一段当整条序列的结果：`star eval` 打印的检查点数（例如 26/26）只算轨迹覆盖到的那一段。改了这部分的代码或门槛后跑 `star faults` 里 `map_` 开头的场景。
 
 `star` 的完成标志：`traj_imu.tum`、`traj_fast_lio.tum`、`traj_final.tum`、`star_slam/keyframes.txt` 和 `star_slam/map.pcd`；`run_info.json` 里 `launch_exit` 为 0，`status.queue` 为 0。改了 `ros/star_slam` 的后端节点、`launch/star_slam.launch` 的 `star` 部分之后跑它。比较后端有没有用时，拿同一次运行的 `eval_fast_lio` 和 `eval_final` 比，不要和另一次 FAST-LIO2 运行比。只想重跑后端时用 `star run star_slam --replay <带 record.bag 的 run>`（原运行要加 `--keep-record`）。回放的输入相同，结果就完全相同；比较两次回放前先确认两边的 `star_slam_odometry_received` 相等（少收一条，关键帧就整体错开一帧，局部 BA 的结果会差约 0.005 m）。
 

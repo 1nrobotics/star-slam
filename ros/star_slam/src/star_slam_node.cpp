@@ -38,8 +38,11 @@
 // in   the IMU and the lidar topic (common/lid_topic; only when its messages arrive) to notice that
 //      the input stops or is interrupted (input_watch.h)
 //
-// When the input stamps go backwards (a bag started again, FAST-LIO2 restarted) the back end
-// starts from scratch: its world frame is then that of the new input. Counted in `resets`.
+// Mapping: when FAST-LIO2's odometry has failed (mapping_check.h, docs/mapping_failure.md) ~status
+// says `failed` and why, no more poses are published and nothing more gets into the map. It has to
+// be started again; the map up to the failure can still be saved.
+// Localization: when the input stamps go backwards (a bag started again) the localizer starts from
+// scratch. Counted in `resets`.
 #include <cmath>
 #include <deque>
 #include <fstream>
@@ -47,6 +50,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #include <geometry_msgs/PoseWithCovarianceStamped.h>
 #include <geometry_msgs/TransformStamped.h>
@@ -70,6 +74,7 @@
 #include "star_slam/input_watch.h"
 #include "star_slam/localizer.h"
 #include "star_slam/map_io.h"
+#include "star_slam/mapping_check.h"
 
 using namespace star_slam;
 
@@ -111,11 +116,22 @@ BackendParams read_params(ros::NodeHandle &pnh) {
   pnh.param("loop/max_correction_rot_deg", prm.loop.max_correction_rot_deg, prm.loop.max_correction_rot_deg);
   pnh.param("loop/none_trans", prm.loop_degeneracy.none_trans, prm.loop_degeneracy.none_trans);
   pnh.param("loop/none_rot", prm.loop_degeneracy.none_rot, prm.loop_degeneracy.none_rot);
+  pnh.param("mapping/none_trans", prm.check_none_trans, prm.check_none_trans);
+  pnh.param("mapping/unconstrained_keyframes", prm.max_unconstrained, prm.max_unconstrained);
+  pnh.param("mapping/submap_keyframes", prm.check_submap, prm.check_submap);
   pnh.param("graph/odom_sigma_rot", prm.graph.odom_sigma_rot, prm.graph.odom_sigma_rot);
   pnh.param("graph/odom_sigma_trans", prm.graph.odom_sigma_trans, prm.graph.odom_sigma_trans);
   pnh.param("graph/loop_sigma_rot", prm.graph.loop_sigma_rot, prm.graph.loop_sigma_rot);
   pnh.param("graph/loop_sigma_trans", prm.graph.loop_sigma_trans, prm.graph.loop_sigma_trans);
   return prm;
+}
+
+MappingCheckParams read_check_params(ros::NodeHandle &pnh) {
+  MappingCheckParams p;
+  pnh.param("mapping/max_step", p.max_step, p.max_step);
+  pnh.param("mapping/max_scan_gap", p.max_scan_gap, p.max_scan_gap);
+  pnh.param("mapping/max_imu_gap", p.max_imu_gap, p.max_imu_gap);
+  return p;
 }
 
 LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
@@ -229,6 +245,9 @@ class Node {
         throw std::runtime_error("star_slam: ~localization/init_pose must be [x, y, z, qx, qy, qz, qw]");
       if (map_->gravity.samples == 0)
         ROS_WARN("star_slam: the map has no gravity direction; the search keeps the guess's roll and pitch");
+      if (!map_->failure.empty())
+        ROS_WARN_STREAM("star_slam: this map is incomplete: the odometry failed while it was built (" << map_->failure
+                        << "), it ends there");
       loc_.reset(new Localizer(loc_prm_, map_, initial_, initial_given_));
       world_ = map_frame_;
       sub_initpose_ = nh.subscribe("/initialpose", 1, &Node::onInitialPose, this);
@@ -241,11 +260,14 @@ class Node {
       double max_imu_gap = 0.3;
       pnh.param("localization/max_imu_gap", max_imu_gap, max_imu_gap);
       watch_ = InputWatch(loc_prm_.max_scan_gap, max_imu_gap, steady());
-      sub_lidar_ = nh.subscribe<topic_tools::ShapeShifter>(
-          pnh.param<std::string>("lidar_topic", nh.param<std::string>("common/lid_topic", "/livox/lidar")), 10,
-          [this](const topic_tools::ShapeShifter::ConstPtr &) { watch_.on_lidar(steady()); });
-      watch_timer_ = nh.createWallTimer(ros::WallDuration(0.1), &Node::onWatch, this);
+    } else {
+      check_ = MappingCheck(read_check_params(pnh));
+      watch_ = InputWatch(kMappingStale, kScanTime, steady());
     }
+    sub_lidar_ = nh.subscribe<topic_tools::ShapeShifter>(
+        pnh.param<std::string>("lidar_topic", nh.param<std::string>("common/lid_topic", "/livox/lidar")), 10,
+        [this](const topic_tools::ShapeShifter::ConstPtr &) { watch_.on_lidar(steady()); });
+    watch_timer_ = nh.createWallTimer(ros::WallDuration(0.1), &Node::onWatch, this);
     pnh.param<std::string>("body_frame", body_, "imu");
     pnh.param("publish_tf", publish_tf_, true);
     pnh.param<std::string>("out_dir", out_dir_, "");
@@ -279,29 +301,32 @@ class Node {
     double wall, x, y, z;
   };
   static constexpr double kWindow = 2.0;  // s, for rate_hz and max_step_m
+  // Mapping: `stale` after 5 scans without one; an IMU gap from the length of a scan on can leave
+  // a scan without any IMU sample.
+  static constexpr double kMappingStale = 0.5, kScanTime = 0.1;  // s
 
   static double steady() { return ros::SteadyTime::now().toSec(); }
 
   void onScan(const nav_msgs::OdometryConstPtr &odom, const sensor_msgs::PointCloud2ConstPtr &msg) {
     const double stamp = odom->header.stamp.toSec();
-    if (stamp < last_stamp_) {
+    if (loc_ && stamp < last_stamp_) {
       ROS_WARN_STREAM("star_slam: input stamp went back from " << std::fixed << last_stamp_ << " to " << stamp
-                      << "; starting the back end from scratch (its world frame changes)");
-      if (loc_) {
-        loc_.reset();
-        loc_.reset(new Localizer(loc_prm_, map_, initial_, initial_given_));
-        loc_->odometry_failed(LocReason::time_jump);
-        smoother_ = CorrectionSmoother(smooth_prm_);
-        have_correction_ = false;
-        pending_correction_ = 0;
-        odometry_jumps_ = 0;
-      } else {
-        backend_.reset();  // joins the worker before the new one starts
-        backend_.reset(new Backend(prm_));
-      }
+                      << "; starting the localizer from scratch");
+      loc_.reset();
+      loc_.reset(new Localizer(loc_prm_, map_, initial_, initial_given_));
+      loc_->odometry_failed(LocReason::time_jump);
+      smoother_ = CorrectionSmoother(smooth_prm_);
+      have_correction_ = false;
+      pending_correction_ = 0;
+      odometry_jumps_ = 0;
       gravity_ = GravityEstimator();
       ++resets_;
     }
+    if (!loc_) {
+      watch_.on_scan(steady());
+      if (failed() || check_.without_imu(stamp)) return;
+    }
+    const double before = last_stamp_;
     last_stamp_ = stamp;
     pcl::PointCloud<pcl::PointXYZI> scan;
     pcl::fromROSMsg(*msg, scan);
@@ -311,6 +336,14 @@ class Node {
     const Pose T = make_pose(Eigen::Quaterniond(o.orientation.w, o.orientation.x, o.orientation.y, o.orientation.z),
                              Eigen::Vector3d(o.position.x, o.position.y, o.position.z));
     if (loc_) return onScanLoc(odom, scan, cloud, T, stamp);
+    const MapFailure why = check_.on_scan(stamp, T);
+    if (why != MapFailure::none) {
+      std::ostringstream m;
+      m << std::fixed << std::setprecision(3);
+      if (why == MapFailure::jump) m << "the pose is " << check_.deviation() << " m from where its speed leads";
+      else m << "scan at " << stamp << " after the one at " << before;
+      return mapping_failed(why, stamp, m.str());
+    }
     const Pose W = backend_->add_scan(stamp, T, cloud);
     gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
     const Pose C = W * T.inverse();
@@ -483,7 +516,21 @@ class Node {
 
   void onImu(const sensor_msgs::ImuConstPtr &m) {
     const double stamp = m->header.stamp.toSec();
-    const InputWatch::Jump j = loc_ ? watch_.on_imu(stamp, steady()) : InputWatch::Jump();
+    const InputWatch::Jump j = watch_.on_imu(stamp, steady());
+    if (!loc_) {
+      if (failed()) return;
+      const MapFailure why = check_.on_interruption(j);
+      if (why != MapFailure::none) {
+        std::ostringstream m;
+        m << std::fixed << std::setprecision(3) << "IMU stamp " << stamp << " after " << j.from;
+        return mapping_failed(why, j.from, m.str());
+      }
+      if (j.why != LocReason::none)
+        ROS_WARN_STREAM("star_slam: no IMU for " << j.gap << " s after " << std::fixed << j.from
+                        << "; scans from this time are not used");
+      gravity_.add_imu(stamp, Eigen::Vector3d(m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z));
+      return;
+    }
     // FAST-LIO2's frame can be tilted afterwards (by 25 deg in a fault run): measured anew.
     if (j.why != LocReason::none) gravity_ = GravityEstimator();
     gravity_.add_imu(stamp, Eigen::Vector3d(m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z));
@@ -496,8 +543,41 @@ class Node {
 
   void onWatch(const ros::WallTimerEvent &) {
     const LocReason why = watch_.no_input(steady());
+    if (!loc_) {
+      no_input_ = poses_ > 0 ? why : LocReason::none;
+      if (!failure_told_) {  // unconstrained: found by the back end's worker
+        const BackendStats b = backend_->stats();
+        if (b.failure != MapFailure::none)
+          mapping_failed(b.failure, b.failure_time, std::to_string(b.unconstrained) + " keyframes in a row that the ones "
+                         "before them do not hold in one direction");
+      }
+      if (mapping_state() != shown_mapping_) publish_status();
+      return;
+    }
     if (why != LocReason::none) loc_->input_stopped(why);
     publish_change();
+  }
+
+  bool failed() const { return failure_told_ || backend_->stats().failure != MapFailure::none; }
+
+  void mapping_failed(MapFailure why, double stamp, const std::string &what) {
+    if (failure_told_) return;
+    backend_->fail(why, stamp);
+    failure_told_ = true;
+    const BackendStats b = backend_->stats();  // the worker may have been first
+    std::ostringstream m;
+    m << "star_slam: FAST-LIO2's odometry has FAILED (" << to_string(b.failure) << ") at " << std::fixed
+      << std::setprecision(3) << b.failure_time << ": " << what << ". The map ends here; start mapping again";
+    failure_message_ = m.str();
+    ROS_ERROR_STREAM(failure_message_);
+    publish_status();
+  }
+
+  std::pair<std::string, std::string> mapping_state() const {
+    const MapFailure f = backend_->stats().failure;
+    if (f != MapFailure::none) return {"failed", to_string(f)};
+    if (no_input_ != LocReason::none) return {"stale", to_string(no_input_)};
+    return {"mapping", ""};
   }
 
   void publish_change() {
@@ -540,7 +620,9 @@ class Node {
     }
     backend_->finish(out_dir_);
     std::ostringstream m;
-    m << poses_ << " scans, " << backend_->keyframes() << " keyframes, " << backend_->loops_accepted() << " loops";
+    const BackendStats b = backend_->stats();
+    if (b.failure != MapFailure::none) m << "odometry FAILED (" << to_string(b.failure) << "); ";
+    m << poses_ << " scans, " << b.in_graph << " keyframes, " << b.loops << " loops";
     if (!out_dir_.empty()) {
       const size_t n = backend_->write_map(out_dir_ + "/map.pcd", map_voxel_);
       m << "; files and map.pcd (" << n << " points) in " << out_dir_;
@@ -622,7 +704,10 @@ class Node {
         << ", \"backend_ms\": " << l.last_ms << ", \"max_jump_m\": " << jump_ << ", \"resets\": " << resets_ << "}";
     } else {
     const BackendStats b = backend_->stats();
-    s << "{\"mode\": \"star\", \"poses\": " << poses_ << ", \"clouds\": " << clouds_
+    shown_mapping_ = mapping_state();
+    if (failure_told_) ROS_ERROR_STREAM_DELAYED_THROTTLE(10, failure_message_);
+    s << "{\"mode\": \"star\", \"state\": \"" << shown_mapping_.first << "\", \"reason\": \"" << shown_mapping_.second
+      << "\", \"unconstrained\": " << b.unconstrained << ", \"poses\": " << poses_ << ", \"clouds\": " << clouds_
       << ", \"rate_hz\": " << recent_.size() / kWindow << ", \"age_s\": ";
     if (last_wall_ < 0) s << "null"; else s << now - last_wall_;
     s << ", \"max_step_m\": " << step << ", \"keyframes\": " << b.keyframes << ", \"queue\": " << b.queue
@@ -652,6 +737,11 @@ class Node {
   ros::Subscriber sub_initpose_, sub_lidar_;
   InputWatch watch_;
   ros::WallTimer watch_timer_;
+  MappingCheck check_;
+  LocReason no_input_ = LocReason::none;  // mapping
+  bool failure_told_ = false;
+  std::string failure_message_;
+  std::pair<std::string, std::string> shown_mapping_;  // state and reason in the last status
   LocState shown_state_ = LocState::searching;  // in the last status
   LocReason shown_reason_ = LocReason::none;
   int odometry_jumps_ = 0;

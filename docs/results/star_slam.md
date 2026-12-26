@@ -218,6 +218,17 @@ HBA `a0cdd47`，上游默认参数，`star refine hba`。起点不同、遍数�
 - 另外两条序列（seq1）。lightning-lm 对标：只有探查数字（[lightning_lm_notes.md](../lightning_lm_notes.md)），正式的对比运行没有做
 - 回环的验收阈值（内点率 ≥ 0.5、内点均方根 ≤ 0.15 m）是看了 construction_seq2 的尝试记录后定的：最初的 0.1 m 比 0.2 m 体素点云自身的最近邻距离还紧，48 次里只接受 1 次
 
+### 加了里程计失败检查以后（2026-12-25）
+
+建图时里程计失败就停（[mapping_failure.md](../mapping_failure.md)）。镜像 `7a514f0be20c`，各 1 次，对齐 B 的 3D RMSE [m]，跟踪 / 实时 / 最终：
+
+| 序列 | 第 2 节（2 次） | 现在 |
+|---|---|---|
+| construction_seq2 | 0.044–0.046 / 0.045–0.050 / 0.043–0.047 | 0.044 / 0.045 / 0.043（`star_mf2_construction_seq2_20261225`） |
+| stadtgarten_seq2 | 0.218–0.219 / 0.227–0.235 / 0.228–0.235 | 0.214 / 0.231 / 0.231（`star_mf2_stadtgarten_seq2_20261225`） |
+
+smoke（`star`、`slam`、`lio`，`*_mf2_smoke_20261225`）和这两条的交叉验证都是 OK。
+
 ## 8. 运行记录
 
 都在 `$STAR_DATA_ROOT/runs/`。

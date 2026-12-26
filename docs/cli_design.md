@@ -124,7 +124,7 @@ maps/office/
 
 ### 什么算有效的地图
 
-`map.json` 存在且关键帧数大于 0 才登记。建图途中如果后端清空重来过（输入时间倒退，状态里 `resets` 大于 0），地图只包含最后一段，登记时和 `map info` 里都给出警告。
+`map.json` 存在且关键帧数大于 0 才登记。`map.json` 的 `failure` 不是空的（建图途中里程计失败，[mapping_failure.md](mapping_failure.md)），地图就只到失败之前，登记时和 `map info` 里都给出警告。
 
 ### `map list` / `map info`
 

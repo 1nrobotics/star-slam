@@ -155,6 +155,8 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 
 `star` 模式不设 `out_dir` 时不写任何文件（`finish` 只做最后的优化）；设了的话，`finish` 和 Ctrl-C 退出时写出逐帧位姿、关键帧、回环、耗时、`map.pcd` 和地图目录 `map/`（以后在上面定位用，[map_localization.md](map_localization.md)）。运行中要存地图就调 `rosservice call /star_slam/save_map`。
 
+建图时看 `/star_slam/status` 的 `state`。变成 `failed` 就是 FAST-LIO2 的里程计失败了，`reason` 写明原因：位姿停发，后面的数据不进地图，要重新开始建图；失败前的地图还能存。没有特征的长走廊走 10 s 左右、IMU 断开超过 0.2 s 都会这样停下（[mapping_failure.md](mapping_failure.md)）。
+
 在存好的地图里定位：launch 加 `map_dir:=<地图目录>`（离线 `star run star --map <建图的运行>`）。不给初值时搜整张地图，找到后还要再走约 5 m 才 `localized`，机器人停着不动不会定位。知道大致位置时用 `localization/init_pose` 或者 rviz 的 2D Pose Estimate（`/initialpose`）给出来：只在它 5 m 内、所有航向上搜，不用走 5 m；给错了可能定在错的地方。定位上之前不发 `/star_slam/odometry`，看 `/star_slam/status` 的 `loc_state`。`star live star` 会设成运行目录下的 `star_slam/`。
 
 定位时下游要看 `loc_state`，只有 `localized` 时位姿可以用。传感器断流、时间戳跳变时会变成 `stale` 或 `lost`，`reason` 写明原因，各个值的意思见 [modes.md](modes.md) 的定位一节。IMU 断开超过 0.6 s 或时间戳跳变时，`restart_needed` 变成 `true`：不会自己恢复，要重启 launch，然后重新定位。
@@ -170,6 +172,8 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 systemd 里写 `Restart=on-failure` 就会在崩溃后重启（这一段没有在真机和 systemd 上试过，退出码在容器里试过）。重启以后没有以前的位姿，要重新定位：不给初值时搜整张地图，再走约 5 m。
 
 `star live`、`star run` 遇到节点自己退出时，把已有的数据导出，在 `run_info.json` 写 `node_ended`，并以非零退出。节点退出时才写的文件（例如 `star_slam/map/`）这时没有；要保住地图就在运行中调 `save_map`。
+
+建图时里程计失败，节点不会退出（launch 的退出码不变）。`star live`、`star run` 自己收尾，导出失败前的数据，在 `run_info.json` 写 `mapping_failed`，并以非零退出。
 
 坐标系名（默认 `world`、`imu`）和是否发布 TF 可以用这个 launch 的参数改；`star live` 没有开放这几个参数。两个上游自己还会发布 TF `camera_init → aft_mapped`（Voxel-SLAM）和 `camera_init → body`（FAST-LIO2），机器人的 TF 树里不要有同名的坐标系。
 

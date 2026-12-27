@@ -170,6 +170,101 @@ docs/ skills/ tests/     文档、agent 用的 skill、单元测试
 | 局部 BA 为什么关着 | 它用最近几十米的点、不带 IMU，重估 FAST-LIO2 已经估过的位姿，结果不好于 FAST-LIO2（[results/star_slam.md](results/star_slam.md) 第 3a 节）。Voxel-SLAM 的做法和差别见 [voxel_slam_odometry.md](voxel_slam_odometry.md) |
 | 限制 | 回环靠位姿邻近找候选：漂移超过搜索半径（3 m）就找不到。能存地图、能在存好的地图里定位（[map_localization.md](map_localization.md)），但定位时不更新地图，也不能把两次建图接成一张 |
 
+## 7b. `star` 模式的流程和异常处理
+
+按 2026-12-27 的代码画的。门槛都在 `configs/rtk_slam/star_slam_mid360.yaml`，依据见 [mapping_failure.md](mapping_failure.md)（建图）和 [localization_lifecycle_plan.md](localization_lifecycle_plan.md)（定位）；`status` 的全部字段见 [modes.md](modes.md)。`slam` 和 `lio` 模式没有这些检查。
+
+### 建图
+
+```mermaid
+flowchart TD
+    IN["雷达 + IMU"] --> CHK{"输入检查"}
+    CHK -->|"IMU 断开 0.1–0.2 s"| DROP["丢掉断开期间的扫描"]
+    DROP --> LIO
+    CHK -->|"正常"| LIO["FAST-LIO2 里程计"]
+    CHK -->|"0.5 s 没有新扫描"| STALE["stale：等数据，不算失败"]
+    STALE -->|"数据恢复"| CHK
+    CHK -->|"IMU 断开超过 0.2 s<br/>两帧扫描隔了超过 1 s<br/>时间戳跳变"| FAIL
+    LIO --> STEP{"位置比匀速外推<br/>差 0.3 m 以上？"}
+    STEP -->|"是"| FAIL
+    STEP -->|"否"| PUB["发布位姿、点云、TF"]
+    PUB --> KF["每 10 帧合成一个关键帧<br/>（停着不动不新增）"]
+    KF --> CON{"平移方向<br/>都约束得住？"}
+    CON -->|"否"| HOLD["先扣住，不进地图"]
+    HOLD -->|"连续 10 个"| FAIL
+    HOLD -->|"不到 10 个，<br/>等下一个关键帧"| KF
+    CON -->|"是，扣住的一起放行"| MAP["进位姿图和地图"]
+    MAP --> LOOP{"找到闭环，<br/>并通过检查？"}
+    LOOP -->|"是"| OPT["位姿图优化，修正轨迹和地图"]
+    LOOP -->|"否"| KF
+    OPT --> KF
+    FAIL["failed：建图停止，<br/>不会自己恢复"] --> KEEP["停发位姿、点云、TF<br/>失败前的地图保留，可以保存"]
+    KEEP --> HUMAN["人工重新开始建图"]
+
+    classDef bad fill:#ffd7d5,stroke:#cf222e,color:#1f2328
+    classDef warn fill:#fff1c2,stroke:#9a6700,color:#1f2328
+    classDef good fill:#d3f5da,stroke:#1a7f37,color:#1f2328
+    class FAIL,KEEP,HUMAN bad
+    class STALE,DROP,HOLD warn
+    class PUB,MAP,OPT good
+```
+
+| 异常 | 处理 | `reason` |
+|---|---|---|
+| IMU 断开 0.1–0.2 s | 丢掉这期间的扫描，继续建图 | — |
+| IMU 断开超过 0.2 s | 停止 | `imu_gap` |
+| 雷达没有数据 | 0.5 s 后报 `stale`；恢复时隔了 1 s 以内就继续，超过就停止 | `no_lidar` → `scan_gap` |
+| 时间戳跳变 | 停止 | `time_jump` |
+| 位姿突跳 | 停止 | `jump` |
+| 长走廊等约束不住 | 关键帧先扣住；连续 10 个就停止，扣住的不要 | `unconstrained` |
+| 闭环没通过检查 | 不用这个闭环，继续建图 | — |
+
+### 在已有地图上定位
+
+地图固定，不会被修改。
+
+```mermaid
+flowchart TD
+    START["启动，加载地图"] --> SEARCH
+    SEARCH["searching：搜索<br/>有初值：只搜初值 5 m 内<br/>没有初值：搜整张地图<br/>没找到、或两个地方分不清：一直搜"]
+    SEARCH -->|"找到一个位置"| CONF{"后面的关键帧<br/>也对得上？"}
+    CONF -->|"有初值：2 个关键帧<br/>没有初值：再走 5 m 新路程"| OK["localized：位姿可用<br/>每个关键帧和地图匹配，<br/>修正里程计"]
+    CONF -->|"对不上，重新搜"| SEARCH
+    OK -->|"0.5 s 没有新数据"| STALE["stale：下游应停下等"]
+    STALE -->|"只断了雷达，<br/>恢复后 1 次匹配对上"| OK
+    STALE -->|"恢复后连续 3 次对不上"| LOST
+    OK -->|"连续 10 个关键帧对不上<br/>（刚定位上 15 m 内：3 个）<br/>3 次匹配一致说明位姿偏了<br/>位置标准差超过 0.5 m<br/>IMU 断开 0.3–0.6 s"| LOST["lost：不知道在哪里<br/>先搜附近，再搜整张地图"]
+    LOST -->|"找到并确认<br/>（一般也要再走 5 m）"| OK
+    LOST -->|"收到新的 /initialpose"| SEARCH
+    OK -->|"IMU 断开超过 0.6 s<br/>时间戳跳变"| DEAD["lost + restart_needed：<br/>不再搜索，不接受初值"]
+    STALE -->|"恢复时 IMU 已<br/>断开超过 0.6 s"| DEAD
+    DEAD --> RE["人工重启 launch"]
+    RE --> START
+
+    classDef bad fill:#ffd7d5,stroke:#cf222e,color:#1f2328
+    classDef warn fill:#fff1c2,stroke:#9a6700,color:#1f2328
+    classDef good fill:#d3f5da,stroke:#1a7f37,color:#1f2328
+    class LOST,DEAD,RE bad
+    class SEARCH,CONF,STALE warn
+    class OK good
+```
+
+| 异常 | 处理 | `reason` |
+|---|---|---|
+| 雷达没有数据 | `stale`；恢复后 1 次匹配对上就回到 `localized`，连续 3 次对不上报 `lost` | `no_lidar` → `misses` |
+| IMU 断开不到 0.3 s | 不特别处理，靠地图匹配修正 | — |
+| IMU 断开 0.3–0.6 s | `lost`，在断开前的位置附近找；2 个关键帧确认就恢复，不用再走 5 m（刚定位上不到 15 m 的除外） | `imu_gap` |
+| IMU 断开超过 0.6 s | `lost`，要人工重启 | `imu_gap` |
+| 时间戳跳变 | `lost`，要人工重启 | `time_jump` |
+| 和地图对不上（环境变了、走出地图） | `lost`，自动搜索 | `misses` |
+| 里程计跳了，但匹配很好 | 连续 3 次一致就 `lost`，自动搜索 | `shifted` |
+| 长走廊等约束不住 | 只修正约束得住的方向，协方差变大；标准差超过 0.5 m 就 `lost` | `sigma` |
+
+- 只有 `localized` 时位姿可用。`lost` 时位姿仍在发布（按最后一次的修正量推算），**下游要看 `loc_state`，不能只看有没有位姿**。
+- 两种模式里，如果 FAST-LIO2 或后端进程退出，整个 launch 以退出码 3 结束，要由外面重新启动。
+- 建图的 IMU 门槛（0.2 s）比定位（0.6 s）严，因为定位偏了有旧地图纠正，建图没有。
+- 已知问题：在地图外的长走廊里冷启动，仍有 24 / 79 次会定位到错的地方（[results/map_localization.md](results/map_localization.md)）。
+
 ## 8. 已知限制
 
 | 限制 | 影响 | 可能的处理 |

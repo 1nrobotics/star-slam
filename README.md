@@ -20,7 +20,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、已知限制 |
+| [docs/system.md](docs/system.md) | 系统设计：模块、接口、运行流程、`star` 建图和定位的流程图与异常处理、已知限制 |
 | [docs/modes.md](docs/modes.md) | 两种模式的差别、统一接口（话题、TF、服务） |
 | [docs/real_robot.md](docs/real_robot.md) | 真机实验说明（只用 bag 排演过，没有接过传感器） |
 | [docs/results/tudorun.md](docs/results/tudorun.md) | 四足机器人上的 Mid-360 公开数据（TudoRun，动捕真值）上两种模式的结果 |

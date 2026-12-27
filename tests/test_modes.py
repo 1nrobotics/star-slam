@@ -331,3 +331,15 @@ def test_node_ended_by_itself_is_exported_and_reported(tmp_path, monkeypatch):
         modes._finish("star", out, keep_record=False, snap=True)
     with pytest.raises(modes.subprocess.CalledProcessError):
         modes._check(1, [])
+
+
+def test_failed_mapping_is_exported_and_reported(tmp_path, monkeypatch):
+    """docker/ros/run_mode.py returns 4 when the odometry failed: the map up to there is exported."""
+    (tmp_path / "record.bag").write_bytes(b"")
+    (tmp_path / "run_info.json").write_text(json.dumps({"mapping_failed": "jump"}))
+    modes._check(modes.MAPPING_FAILED, [])
+    monkeypatch.setattr(modes, "_export", lambda *_: {"poses_final": 5})
+    info = modes._finish("star", tmp_path, keep_record=False, snap=True)
+    assert info["export"] == {"poses_final": 5}
+    assert "(jump)" in modes.problem(info)
+    assert modes.problem({}) is None

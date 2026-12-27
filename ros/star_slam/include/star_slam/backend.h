@@ -21,6 +21,7 @@
 #include "star_slam/local_ba.h"
 #include "star_slam/map_io.h"
 #include "star_slam/loop_closer.h"
+#include "star_slam/mapping_check.h"
 #include "star_slam/match_check.h"
 #include "star_slam/pose_graph.h"
 #include "star_slam/types.h"
@@ -44,6 +45,12 @@ struct BackendParams {
   // everywhere the registration agrees with whatever the odometry says.
   DegeneracyParams loop_degeneracy;
   PoseGraphParams graph;
+  // Every keyframe against the submap of the `check_submap` before it: while a translation direction
+  // is not held (match_check.h), it waits outside the pose graph. After `max_unconstrained` in a row
+  // the odometry counts as failed (docs/mapping_failure.md). 0: no check.
+  int max_unconstrained = 10;
+  int check_submap = 10;
+  double check_none_trans = 0.005;
 };
 
 // What the node reports in its status message.
@@ -54,6 +61,9 @@ struct BackendStats {
   int queue = 0;         // waiting for the worker thread
   int loops = 0;         // accepted loop closures
   double last_ms = 0;    // wall time the worker spent on the newest processed keyframe
+  int unconstrained = 0; // newest keyframes in a row that wait outside the graph
+  MapFailure failure = MapFailure::none;
+  double failure_time = 0;  // sensor time
 };
 
 class Backend {
@@ -65,9 +75,14 @@ class Backend {
   // Returns the pose in the world frame with the correction known at this moment.
   Pose add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud);
 
-  // Processes everything that is pending, puts all keyframes into the pose graph and writes
-  // scan_poses.txt, keyframes.txt, loops.txt and timing.csv into `out_dir` (nothing is written
-  // when it is empty).
+  // FAST-LIO2's odometry has failed at `stamp`: scans are ignored from now on. What was built before
+  // stays; keyframes that are not held by the ones before them are left out. The back end calls this
+  // itself for MapFailure::unconstrained. Only the first call counts.
+  void fail(MapFailure why, double stamp);
+
+  // Processes everything that is pending, puts all keyframes (after a failure: those before it)
+  // into the pose graph and writes scan_poses.txt, keyframes.txt, loops.txt and timing.csv into
+  // `out_dir` (nothing is written when it is empty).
   void finish(const std::string &out_dir);
 
   // The keyframe clouds placed with their pose-graph poses, one point per `voxel` (the centroid
@@ -111,6 +126,7 @@ class Backend {
     double stamp, queue_ms, ba_ms, loop_ms, total_ms;
     LocalBaResult ba;
     int window, fixed;
+    double min_eig_trans;  // of the constraint check; -1: not checked
   };
 
   void close_group();                 // caller holds mu_
@@ -120,6 +136,8 @@ class Backend {
   void try_loop(int f, Timing &tm);
   Cloud::Ptr submap(int center, int lo, int hi) const;
   void refresh_correction();
+  double weakest_translation(int k) const;  // eigenvalue, keyframe k against the submap before it
+  void set_failure(MapFailure why, double stamp);  // caller holds mu_
 
   BackendParams prm_;
   PoseGraph graph_;
@@ -138,6 +156,9 @@ class Backend {
   std::deque<Keyframe> kfs_;
   int processed_ = 0;                 // keyframes that went through process()
   int graph_n_ = 0;                   // keyframes in the pose graph
+  int held_last_ = 0;                 // newest keyframe that is constrained; later ones wait
+  MapFailure failure_ = MapFailure::none;  // guarded by mu_
+  double failure_time_ = 0;
   int loops_accepted_ = 0;
   std::vector<LoopLog> loop_log_;    // appended under mu_ (read by snapshot())
   std::vector<Timing> timing_;

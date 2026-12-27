@@ -61,7 +61,8 @@
 ```
 <map>/
   map.json          版本、来源运行、star-slam commit、FAST-LIO2 commit、配置文件名、关键帧数、
-                    体素、坐标系说明、地图系里的重力方向（见下）
+                    体素、坐标系说明、地图系里的重力方向（见下）；建图中途失败的写原因和时刻
+                    （failure、failure_time，mapping_failure.md）
   keyframes.txt     id t 世界系位姿（和现在 keyframes.txt 同格式，多一列点数）
   clouds/<id>.pcd   每个关键帧的点云，在它自己的 body 系，0.1 m 降采样（就是后端现有的 kf.cloud）
   graph.txt         里程计边和接受的回环边（相对位姿 + 噪声），给以后「接着建」用，定位不用

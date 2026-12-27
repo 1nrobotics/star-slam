@@ -32,3 +32,22 @@ def test_never_left_counts_as_back():
 def test_exit_code_after_a_crash(code, after, ok):
     r = result(launch_exit=code, exited_after_s=after)
     assert (faults.failures({"kill": [100, "x"], "exit": 3}, r) == []) == ok
+
+
+@pytest.mark.parametrize("states, expected, ok", [
+    ([[1, "mapping", ""], [65, "failed", "imu_gap"]], "imu_gap", True),
+    ([[1, "mapping", ""], [65, "failed", "jump"]], "imu_gap", False),
+    ([[1, "mapping", ""]], "imu_gap", False),
+    ([[1, "mapping", ""], [130, "stale", "no_imu"]], "", True),
+])
+def test_mapping_fails_with_the_reason(states, expected, ok):
+    r = result(states=states, poses_after_failed=0, map_max_err_m=0.02)
+    assert (faults.failures({"mapping": expected}, r) == []) == ok
+
+
+def test_mapping_keeps_errors_out():
+    good = result(states=[[65, "failed", "imu_gap"]], poses_after_failed=0, map_max_err_m=0.02)
+    sc = {"mapping": "imu_gap"}
+    assert "3 poses" in faults.failures(sc, {**good, "poses_after_failed": 3})[0]
+    assert "0.8 m off" in faults.failures(sc, {**good, "map_max_err_m": 0.8})[0]
+    assert faults.failures(sc, {**good, "map_max_err_m": None})  # no map at all

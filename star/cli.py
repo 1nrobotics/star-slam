@@ -100,8 +100,8 @@ def cmd_run(args):
                              start=args.start, prior=_run_dirs([args.map])[0] if args.map else None,
                              prior_jud=args.map_jud, **kw)
             _print_trajectories(info)
-            if info.get("node_ended"):
-                failed.append(f"{run_id}: {info['node_ended']}")
+            if modes.problem(info):
+                failed.append(f"{run_id}: {modes.problem(info)}")
         else:
             if args.start or args.map:
                 sys.exit("--start and --map are only for the modes")
@@ -149,8 +149,8 @@ def cmd_live(args):
                       backend_config=Path(args.backend_config) if args.backend_config else None)
     _print_trajectories(info)
     print(f"run directory: {out}")
-    if info.get("node_ended"):
-        sys.exit(info["node_ended"])
+    if modes.problem(info):
+        sys.exit(modes.problem(info))
 
 
 def cmd_faults(args):
@@ -164,7 +164,7 @@ def cmd_faults(args):
         print("\n".join(f"{n}  {json.dumps(s)}" for n, s in faults.SCENARIOS.items()))
         return
     if not args.map:
-        sys.exit("--map is needed: a star run on the smoke clip")
+        sys.exit("--map is needed: a star run on the smoke clip (for mapping: the reference trajectory)")
     unknown = set(args.only or []) - set(faults.SCENARIOS)
     if unknown:
         sys.exit(f"no such scenario: {', '.join(sorted(unknown))} (see --list)")
@@ -174,8 +174,10 @@ def cmd_faults(args):
         r = faults.run(name, bag, map_run, root / name, args.image,
                        Path(args.config) if args.config else fast_lio.DEFAULT_CONFIG,
                        Path(args.backend_config) if args.backend_config else star_slam.DEFAULT_CONFIG)
-        print(f"{'FAIL' if r['failures'] else 'ok':5} {name}: wrong {r['wrong_s']} s, up to {r['wrong_max_m']} m; "
-              f"silent {r['silent_s']} s; " + "; ".join(r["failures"]), flush=True)
+        what = (f"ended {' '.join(r['states'][-1][1:]) if r['states'] else 'without a state'}, "
+                f"map up to {r['map_max_err_m']} m off" if "mapping" in r["scenario"] else
+                f"wrong {r['wrong_s']} s, up to {r['wrong_max_m']} m; silent {r['silent_s']} s")
+        print(f"{'FAIL' if r['failures'] else 'ok':5} {name}: {what}; " + "; ".join(r["failures"]), flush=True)
         if r["failures"]:
             failed.append(name)
     print(f"run directory: {root}")
@@ -346,7 +348,7 @@ def main(argv=None):
     lv.add_argument("--image", default=IMAGE)
     lv.set_defaults(func=cmd_live)
 
-    fl = sub.add_parser("faults", help="fault tests of the localization mode on the smoke clip "
+    fl = sub.add_parser("faults", help="fault tests of localization and mapping on the smoke clip "
                         "(sensor gaps, stamp jumps, crashes; about 3 min each)")
     fl.add_argument("--map", metavar="RUN", help="star run on the smoke clip: its map and reference trajectory")
     fl.add_argument("--only", nargs="+", metavar="NAME", help="scenarios to run (default: all)")

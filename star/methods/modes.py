@@ -28,6 +28,7 @@ from . import fast_lio, prior_map, star_slam, voxel_slam
 from .fast_lio import git_rev
 
 NODE_ENDED = 3  # exit code of docker/ros/run_mode.py: a node ended by itself
+MAPPING_FAILED = 4  # ... star, mapping: the odometry failed (docs/mapping_failure.md)
 MODES = {
     "slam": {"config": voxel_slam.DEFAULT_CONFIG, "config_name": "voxel_slam_config.yaml",
              "upstream": "Voxel-SLAM", "commit_key": "voxel_slam_commit"},
@@ -142,9 +143,19 @@ def export_star(out: Path) -> dict:
 
 
 def _check(rc: int, cmd: list[str]) -> None:
-    """A run in which a node ended by itself is still exported (`node_ended` in its info)."""
-    if rc not in (0, NODE_ENDED):
+    """A run in which a node ended by itself or the odometry failed is still exported (`node_ended`,
+    `mapping_failed` in its info)."""
+    if rc not in (0, NODE_ENDED, MAPPING_FAILED):
         raise subprocess.CalledProcessError(rc, cmd)
+
+
+def problem(info: dict) -> str | None:
+    """Why a run did not go through to its end, or None."""
+    if info.get("node_ended"):
+        return info["node_ended"]
+    if info.get("mapping_failed"):
+        return f"mapping stopped: the odometry failed ({info['mapping_failed']}); the map ends there"
+    return None
 
 
 def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
@@ -153,9 +164,9 @@ def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
     try:
         info["export"] = _export(mode, out, snap)
     except Exception as e:
-        if not info.get("node_ended"):
+        if not problem(info):
             raise
-        info["export"] = {"error": f"{type(e).__name__}: {e}"}  # what the node would have written is missing
+        info["export"] = {"error": f"{type(e).__name__}: {e}"}  # what the node writes is missing
         keep_record = True
     info["trajectory"] = {f.stem: export.traj_stats(f) for f in sorted(out.glob("traj_*.tum"))}
     (out / "run_info.json").write_text(json.dumps(info, indent=2))

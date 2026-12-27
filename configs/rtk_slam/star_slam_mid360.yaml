@@ -53,6 +53,18 @@ star_slam:
         # (docs/results/m3dgr.md, section 5).
         none_trans: 0.005      # [star]
         none_rot: 0.002        # [star]
+    # Mapping stops when FAST-LIO2's odometry has failed. How the limits were chosen, on which runs:
+    # docs/mapping_failure.md, section 2.
+    mapping:
+        max_step: 0.3          # [star] m from where the speed of the scan before leads (scans more than 0.3 s
+                               #        apart: in proportion). Good runs: at most 0.27
+        max_scan_gap: 1.0      # [star] s between two scans of FAST-LIO2. Chosen: longest in the data 0.43
+        max_imu_gap: 0.2       # [star] s. While moving: up to 0.2 the map was at most 0.10 m off, 0.21-0.3 went
+                               #        wrong in 3 of 14 gaps, 0.5 in 5 of 5. Shorter ones: their scans are left out
+        none_trans: 0.005      # [star] as loop/none_trans, for a keyframe against the submap before it
+        submap_keyframes: 10   # [star] ... of this many keyframes
+        unconstrained_keyframes: 10    # [star] in a row (~10 s moving): failed. Corridor02 slips 9 s after the
+                               #        first one; elsewhere at most 4 s. 0: no check
     graph:
         odom_sigma_rot: 0.0005     # [star] rad per keyframe step
         odom_sigma_trans: 0.01     # [star] m per keyframe step

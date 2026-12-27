@@ -41,6 +41,7 @@ Backend::~Backend() {
 
 Pose Backend::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &body_cloud) {
   std::lock_guard<std::mutex> lk(mu_);
+  if (failure_ != MapFailure::none) return correction_ * odom;
   scans_.push_back({stamp, odom, -1});
   const int id = scans_.size() - 1;
   const Pose &ref = group_scans_.empty() ? odom : scans_[group_scans_.front()].odom;
@@ -50,6 +51,20 @@ Pose Backend::add_scan(double stamp, const Pose &odom, const Cloud::ConstPtr &bo
   group_scans_.push_back(id);
   if ((int)group_scans_.size() >= prm_.scans_per_keyframe) close_group();
   return correction_ * odom;
+}
+
+void Backend::fail(MapFailure why, double stamp) {
+  std::lock_guard<std::mutex> lk(mu_);
+  set_failure(why, stamp);
+}
+
+void Backend::set_failure(MapFailure why, double stamp) {
+  if (failure_ != MapFailure::none) return;
+  failure_ = why;
+  failure_time_ = stamp;
+  group_scans_.clear();
+  group_cloud_.reset(new Cloud);
+  if (why == MapFailure::unconstrained) queue_.clear();
 }
 
 void Backend::close_group() {
@@ -166,6 +181,13 @@ void Backend::process(int k) {
       for (size_t i = tm.fixed; i < ids.size(); i++) kfs_[ids[i]].local = poses[i];
     }
   }
+  tm.min_eig_trans = -1;
+  if (prm_.max_unconstrained > 0) {
+    tm.min_eig_trans = k > 0 ? weakest_translation(k) : 1;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (tm.min_eig_trans >= prm_.check_none_trans) held_last_ = k;
+    else if (k - held_last_ >= prm_.max_unconstrained) set_failure(MapFailure::unconstrained, kf->t);
+  }
   {
     std::lock_guard<std::mutex> lk(mu_);  // read by stats()
     processed_ = k + 1;
@@ -173,7 +195,8 @@ void Backend::process(int k) {
 
   // The first keyframe of the next window is held fixed there, so it and everything older
   // will not change any more: hand them to the pose graph.
-  const int final_last = prm_.enable_local_ba ? k - prm_.window + 2 : k;
+  int final_last = prm_.enable_local_ba ? k - prm_.window + 2 : k;
+  if (prm_.max_unconstrained > 0) final_last = std::min(final_last, held_last_);
   const int g0 = graph_n_;
   finalize_until(final_last);
   if (prm_.enable_loop) {
@@ -204,6 +227,18 @@ void Backend::finalize_until(int last) {
     added = true;
   }
   (void)added;
+}
+
+double Backend::weakest_translation(int k) const {
+  Cloud::Ptr src, tgt;
+  Pose guess;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    src = kfs_[k].cloud;
+    tgt = submap(k - 1, std::max(0, k - prm_.check_submap), k - 1);
+    guess = kfs_[k - 1].local.inverse() * kfs_[k].local;
+  }
+  return observability(src, tgt, guess, prm_.loop.downsample, prm_.loop.inlier_distance).eig_trans.minCoeff();
 }
 
 Cloud::Ptr Backend::submap(int center, int lo, int hi) const {
@@ -276,7 +311,7 @@ void Backend::finish(const std::string &out_dir) {
     idle_cv_.wait(lk, [&] { return queue_.empty() && !busy_; });
   }
   const int g0 = graph_n_;
-  finalize_until(processed_ - 1);
+  finalize_until(failure_ == MapFailure::none ? processed_ - 1 : std::min(processed_ - 1, held_last_));
   if (prm_.enable_loop) {
     Timing tm{};
     for (int f = g0; f < graph_n_; f++)
@@ -289,7 +324,7 @@ void Backend::finish(const std::string &out_dir) {
   std::ofstream f(out_dir + "/scan_poses.txt");
   f << "# t x y z qx qy qz qw keyframe   (pose after pose-graph optimisation)\n" << std::setprecision(15);
   for (const Scan &s : scans_) {
-    if (s.kf < 0) continue;
+    if (s.kf < 0 || !kfs_[s.kf].in_graph) continue;
     const Keyframe &kf = kfs_[s.kf];
     f << s.t << ' ';
     write_pose(f, kf.world * kf.odom.inverse() * s.odom);
@@ -298,7 +333,7 @@ void Backend::finish(const std::string &out_dir) {
   std::ofstream fl(out_dir + "/scan_poses_local.txt");
   fl << "# t x y z qx qy qz qw keyframe   (pose after local mapping only)\n" << std::setprecision(15);
   for (const Scan &s : scans_) {
-    if (s.kf < 0) continue;
+    if (s.kf < 0 || !kfs_[s.kf].in_graph) continue;
     const Keyframe &kf = kfs_[s.kf];
     fl << s.t << ' ';
     write_pose(fl, kf.local * kf.odom.inverse() * s.odom);
@@ -306,7 +341,7 @@ void Backend::finish(const std::string &out_dir) {
   }
   std::ofstream fk(out_dir + "/keyframes.txt");
   fk << "# id t scans points | odom pose | local pose | world pose   (x y z qx qy qz qw)\n" << std::setprecision(15);
-  for (size_t i = 0; i < kfs_.size(); i++) {
+  for (int i = 0; i < graph_n_; i++) {
     const Keyframe &kf = kfs_[i];
     fk << i << ' ' << kf.t << ' ' << kf.scans << ' ' << kf.cloud->size() << ' ';
     write_pose(fk, kf.odom); fk << ' ';
@@ -324,12 +359,14 @@ void Backend::finish(const std::string &out_dir) {
   }
   std::ofstream ft(out_dir + "/timing.csv");
   ft << "keyframe,stamp,window,fixed,queue_ms,ba_ms,loop_ms,total_ms,ba_optimized,planes,min_planes_per_frame,"
-        "iterations,accepted_steps,residual_before,residual_after,mean_gain_ratio,point_sigma,prior_after\n" << std::setprecision(12);
+        "iterations,accepted_steps,residual_before,residual_after,mean_gain_ratio,point_sigma,prior_after,"
+        "min_eig_trans\n" << std::setprecision(12);
   for (const Timing &t : timing_)
     ft << t.kf << ',' << t.stamp << ',' << t.window << ',' << t.fixed << ',' << t.queue_ms << ',' << t.ba_ms << ',' << t.loop_ms << ','
        << t.total_ms << ',' << t.ba.optimized << ',' << t.ba.planes << ',' << t.ba.min_planes_per_frame << ','
        << t.ba.iterations << ',' << t.ba.accepted_steps << ',' << t.ba.residual_before << ','
-       << t.ba.residual_after << ',' << t.ba.mean_gain_ratio << ',' << t.ba.point_sigma << ',' << t.ba.prior_after << '\n';
+       << t.ba.residual_after << ',' << t.ba.mean_gain_ratio << ',' << t.ba.point_sigma << ',' << t.ba.prior_after << ','
+       << t.min_eig_trans << '\n';
 }
 
 size_t Backend::write_map(const std::string &path, double voxel) const {
@@ -376,6 +413,8 @@ PriorMap Backend::snapshot() const {
   std::lock_guard<std::mutex> lk(mu_);
   PriorMap m;
   m.keyframe_voxel = prm_.keyframe_downsample;
+  m.failure = to_string(failure_);
+  m.failure_time = failure_time_;
   for (int f = 0; f < graph_n_; f++) {
     const Keyframe &kf = kfs_[f];
     MapKeyframe k;
@@ -395,7 +434,7 @@ PriorMap Backend::snapshot() const {
     }
   }
   for (const LoopLog &l : loop_log_) {
-    if (!l.r.accepted || l.to >= graph_n_) continue;
+    if (!l.used() || l.to >= graph_n_) continue;
     MapEdge e;
     e.from = l.from;
     e.to = l.to;
@@ -417,6 +456,9 @@ BackendStats Backend::stats() const {
   s.queue = queue_.size();
   s.loops = loops_accepted_;
   s.last_ms = last_ms_;
+  s.unconstrained = processed_ > 0 ? processed_ - 1 - held_last_ : 0;
+  s.failure = failure_;
+  s.failure_time = failure_time_;
   return s;
 }
 

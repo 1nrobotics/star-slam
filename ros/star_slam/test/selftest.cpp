@@ -23,6 +23,7 @@
 #include "star_slam/match_check.h"
 #include "star_slam/loop_closer.h"
 #include "star_slam/map_io.h"
+#include "star_slam/mapping_check.h"
 #include "star_slam/pose_graph.h"
 
 using namespace star_slam;
@@ -344,6 +345,7 @@ static void test_loop_degeneracy() {
     BackendParams prm;
     prm.scans_per_keyframe = 2;
     prm.enable_local_ba = false;
+    prm.max_unconstrained = 0;  // mapping would end here: test_mapping_failure
     Backend backend(prm);
     for (int i = 0; i < 40; i++) {
       const Pose T = pose(6 + 0.15 * (i % 20), 1.5, 1.2, 0);
@@ -353,6 +355,101 @@ static void test_loop_degeneracy() {
     const int loops = backend.stats().loops;
     CHECK(end ? loops > 0 : loops == 0, "corridor %s: %d loops used", end ? "with an end wall" : "without an end", loops);
   }
+}
+
+// Mapping stops when the odometry has failed (docs/mapping_failure.md).
+static void test_mapping_failure() {
+  // The input and the poses, 10 Hz at 1 m/s.
+  auto steady = [](MappingCheck &c, int n) {
+    MapFailure f = MapFailure::none;
+    for (int i = 0; i < n && f == MapFailure::none; i++) f = c.on_scan(100 + 0.1 * i, pose(0.1 * i, 0, 0, 0));
+    return f;
+  };
+  InputWatch::Jump gap;
+  gap.why = LocReason::imu_gap;
+  gap.from = 101.85;
+  gap.gap = 1;
+  {
+    MappingCheck c;
+    const MapFailure before = c.on_interruption(gap);
+    const MapFailure run = steady(c, 20), small = c.on_scan(102.0, pose(2.25, 0, 0, 0));
+    CHECK(before == MapFailure::none && run == MapFailure::none && small == MapFailure::none,
+          "mapping goes on: gap before the first scan, 1 m/s, a step of 0.25 m too much");
+  }
+  {
+    MappingCheck a, b, c, d, e;
+    for (MappingCheck *m : {&a, &b, &c, &d, &e}) steady(*m, 20);  // the last one at 101.9 s, 1.9 m
+    const MapFailure jump = a.on_scan(102.0, pose(2.0, 0.4, 0, 0));
+    const MapFailure ok = b.on_scan(102.5, pose(2.5, 0.5, 0, 0));  // 0.6 s: twice the limit
+    const MapFailure late = c.on_scan(103.0, pose(3.0, 0, 0, 0)), back = d.on_scan(50, pose(2, 0, 0, 0));
+    const MapFailure nan = e.on_scan(102.0, pose(NAN, 0, 0, 0));
+    CHECK(jump == MapFailure::jump && ok == MapFailure::none && late == MapFailure::scan_gap && back == MapFailure::time_jump &&
+              nan == MapFailure::jump,
+          "mapping fails: 0.4 m aside (%s; not after 0.6 s), 1.1 s without a scan (%s), stamps back (%s), not a number (%s)",
+          to_string(jump), to_string(late), to_string(back), to_string(nan));
+  }
+  {
+    MappingCheck c;
+    steady(c, 19);
+    const MapFailure lost = c.on_interruption(gap);
+    gap.gap = 0.24;
+    const MapFailure two = c.on_interruption(gap);
+    gap.gap = 0.18;
+    const MapFailure kept = c.on_interruption(gap);
+    CHECK(lost == MapFailure::imu_gap && two == MapFailure::imu_gap && kept == MapFailure::none && !c.without_imu(101.8) &&
+              c.without_imu(102.0) && !c.without_imu(102.1),
+          "1 s and 0.24 s without IMU: %s; 0.18 s: only the scan in it is left out", to_string(lost));
+    gap.why = LocReason::time_jump;
+    CHECK(c.on_interruption(gap) == MapFailure::time_jump, "IMU stamps that jump: time_jump");
+  }
+  // Out of a room into a corridor without an end: `open` keyframes in it, then the room again.
+  for (const int open : {6, 14}) {
+    BackendParams prm;
+    prm.scans_per_keyframe = 1;
+    prm.enable_local_ba = false;
+    prm.enable_loop = false;
+    prm.check_submap = 3;
+    Backend backend(prm);
+    int held = 0;
+    for (int i = 0; i < 5 + open + 3; i++) {
+      const bool room = i < 5 || i >= 5 + open;
+      const Pose T = pose(2 + 0.3 * i, 1.5, 1.2, 0);
+      backend.add_scan(100 + i, T, corridor_scan(T, 8000, 0.01, room));
+      for (int w = 0; w < 500 && backend.stats().processed <= i && backend.stats().failure == MapFailure::none; w++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      held = std::max(held, backend.stats().unconstrained);
+    }
+    const BackendStats mid = backend.stats();
+    backend.finish("/tmp");
+    const BackendStats s = backend.stats();
+    PriorMap m = backend.snapshot(), back;
+    std::string err;
+    const bool io = save_map("/tmp/star_slam_selftest_failed", m, &err) && load_map("/tmp/star_slam_selftest_failed", &back, &err);
+    if (open < prm.max_unconstrained)
+      CHECK(s.failure == MapFailure::none && held >= open - 1 && mid.in_graph == s.keyframes && io && back.failure.empty(),
+            "%d keyframes nothing holds along the corridor: up to %d wait, then all %d are in the map", open, held, s.in_graph);
+    else
+      CHECK(s.failure == MapFailure::unconstrained && s.in_graph < s.processed && s.in_graph <= 8 && io &&
+                back.failure == "unconstrained" && back.failure_time == s.failure_time &&
+                (int)back.keyframes.size() == s.in_graph,
+            "%d in a row: %s at %.0f s, the map has the %d keyframes before", open, back.failure.c_str(), s.failure_time,
+            s.in_graph);
+  }
+  // Failed for another reason: nothing is taken any more, the scans before stay.
+  BackendParams prm;
+  prm.scans_per_keyframe = 3;
+  prm.enable_local_ba = false;
+  Backend backend(prm);
+  for (int i = 0; i < 20; i++) {
+    if (i == 11) backend.fail(MapFailure::jump, 101.1);
+    const Pose T = pose(2 + 0.15 * i, 2, 1.2, 0);
+    backend.add_scan(100 + 0.1 * i, T, room_scan(T, 6000, 0.01));
+  }
+  backend.fail(MapFailure::imu_gap, 105);
+  backend.finish("");
+  const BackendStats s = backend.stats();
+  CHECK(s.in_graph == 3 && s.failure == MapFailure::jump && s.failure_time == 101.1,
+        "failed after 11 scans: %d keyframes of 3 scans in the map, reason %s", s.in_graph, to_string(s.failure));
 }
 
 static void test_gravity() {
@@ -1146,6 +1243,7 @@ int main(int argc, char **argv) {
   test_gravity();
   test_match_check();
   test_loop_degeneracy();
+  test_mapping_failure();
   test_smoother();
   test_bbs();
   test_localizer();

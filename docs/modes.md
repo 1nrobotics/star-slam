@@ -67,7 +67,7 @@ roslaunch star_slam star_slam.launch mode:=lio  config:=<配置文件>
 | 当前扫描的点云 | 降采样后的点（smoke 片段里每帧几百到几千点） | 完整的去畸变扫描（每 3 个点取 1 个） |
 | 初始化期间 | 有位姿输出。初始化失败会重置，重置后位姿从 `(0, 0, 30)` 重新开始（`voxelslam.cpp:1301`），所以开头可能有 30 m 的跳变，世界系原点也可能在 z = 30 m | — |
 
-世界系 z 轴的差别以后要抹平（让 `lio` 也按重力摆正），这次没有做。
+世界系 z 轴的差别以后要抹平（让 `lio` 也按重力摆正），这次没有做。给规划器的输出（3b）已经按重力摆正。
 
 **`star` 模式**（2026-12-21）：
 
@@ -87,7 +87,7 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 | `/star_slam/save_map` | 服务 `std_srvs/Trigger`，只有 `star`：运行中把地图目录写到参数 `map_save_dir`（默认 `out_dir/map`），内容是此刻已进位姿图的关键帧 |
 | 订阅的 IMU、雷达 | 估计地图里的重力方向，检查有没有断开（IMU 话题的参数 `imu_topic`，默认用 FAST-LIO2 配置里的 `common/imu_topic`） |
 | 里程计失败 | 建图停止，不会自己恢复，见下面。时间戳倒退也算（2026-12-25 以前是后端清空重来） |
-| 不跳的位姿 | 不提供（2026-12-21 确认只给一个位姿）。需要时直接订阅 FAST-LIO2 的 `/Odometry` |
+| 不跳的位姿 | 默认不提供（2026-12-21 确认只给一个位姿）。规划器要用时打开 `local_config`，见 3b（2026-12-28） |
 
 建图时 `status` 的 `state`（变了马上发一条，不等下一次定时发送）：
 
@@ -132,6 +132,37 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 - **IMU 断开超过 0.6 s，或者时间戳跳变：`lost`，不会自己恢复，要重启 launch。** `status` 里 `restart_needed` 是 `true`，日志每 10 s 报一次错，`/initialpose` 也不接受。原因是 FAST-LIO2 这时可能先和地图对得上，约半分钟后再跑飞（[localization_lifecycle_plan.md](localization_lifecycle_plan.md) 第 6 节）。自动重启是第二批的内容，还没有做。
 - 按到达的时间判断，所以离线回放要接近 1 倍速。
 
+### 3b. 给规划器的输出（`local_config`，2026-12-28）
+
+```
+roslaunch star_slam star_slam.launch mode:=star config:=… backend_config:=… local_config:=<机器人的配置>
+```
+
+只在 `star` 建图时可用，不给 `local_config` 就没有这两个话题，其它输出不变。和 `map_dir` 或别的模式一起用会直接报错退出。
+
+| 话题 | 类型 | 内容 |
+|---|---|---|
+| `/star_slam/local_odometry` | `nav_msgs/Odometry` | **机体**的位姿，`local` → `base`。每帧一个（约 10 Hz），时间戳是扫描结束时刻。**没有速度，没有协方差**（全 0） |
+| `/star_slam/local_cloud` | `sensor_msgs/PointCloud2` | 当前扫描（FAST-LIO2 的去畸变扫描，每 3 个点取 1 个），同一个坐标系、同一个时间戳。有人订阅才发 |
+
+和 `/star_slam/odometry` 的区别：
+
+- **回环时不跳**：用 FAST-LIO2 自己的位姿，不加后端的修正。代价是走远以后会慢慢漂，和地图不是同一个坐标系。
+- **z 轴竖直向上**，机体从给定的位置和航向开始。重力取开头 `level_seconds` 的平均，定下来就不再改，所以前 3 s 没有输出。
+- **里程计失败（`failed`）就停发**，断流（`stale`）时没有新扫描，也就没有新消息。下游只要看「多久没有收到里程计」，不用解析 `status`。star-nav 的两个规划器都是 0.5 s 收不到就停。
+- 不发 TF。`status` 多一个字段 `local_output`（`true` / `false`）。
+
+配置写机体装在哪里、从哪里开始，每台机器人一份，例子是 `configs/tudorun/local_output.yaml`：
+
+| 参数（`star_slam/local_output/`） | 含义 |
+|---|---|
+| `frame`、`body_frame` | 两个坐标系的名字 |
+| `level_seconds` | 平均重力用多久。太短时机器人一动就偏：TudoRun03 上 1 s 差 4.0°，3 s 差 1.1° |
+| `body_in_imu` | 机体在 IMU 系里的位姿（x、y、z，米；roll、pitch、yaw，度） |
+| `start` | 第一帧时机体在 `local` 系里的 x、y、z（米）和航向（度）。地面是 z = 0，所以 z 是机体离地的高度 |
+
+怎么接 star-nav、验证结果见 [star_nav_integration.md](star_nav_integration.md)。
+
 ## 4. 离线验证走同一条路径
 
 `star run slam|lio|star --seq <序列>`：容器里用**同一个 launch 文件**启动，录下 `/star_slam/odometry`，评测的就是这个话题上的位姿。`slam` 模式下结束时调用的也是 `/star_slam/finish` 服务。
@@ -140,7 +171,8 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 |---|---|
 | `star run slam\|lio\|star --seq <序列>` | 数据集序列，之后 `star eval` |
 | `star run slam\|lio\|star --bag <文件>` | 自己录的 bag（真机数据）。没有检查点，不能 `star eval`；输出轨迹、地图、路径长度和首尾距离 |
-| `star live slam\|lio\|star` | 接实时传感器：容器用宿主机网络，启动同一个 launch，录下接口话题；Ctrl-C 时收尾并导出 |
+| `star run star --bag <文件> --local-config <配置> --host-ros` | 把 bag 当成机器人，给宿主机上的规划器用（3b）：容器连宿主机的 ROS master，用 bag 的时钟。`traj_local.tum` 是 `/star_slam/local_odometry` 的位姿 |
+| `star live slam\|lio\|star` | 接实时传感器：`star` 也可以加 `--local-config`。容器用宿主机网络，启动同一个 launch，录下接口话题；Ctrl-C 时收尾并导出 |
 
 原来的 `star run voxel_slam`、`star run fast_lio` 保留：它们直接读上游的原生输出，是之前所有结果的来源，用来和新路径对数。
 
@@ -171,8 +203,8 @@ roslaunch star_slam star_slam.launch mode:=star config:=<FAST-LIO2 的配置> ba
 | 项目 | 现在的做法 | 另一种做法 |
 |---|---|---|
 | 接口的形式 | 另起一个节点转发上游的输出，上游不改 | 给上游打补丁，直接发布统一的话题（能拿到 `slam` 的扫描时刻，但要维护补丁） |
-| 话题和坐标系的名字 | `/star_slam/...`，`world → imu` | 按 star-nav 的约定来（接 star-nav 推迟了，没有对过） |
-| 位姿是谁的 | IMU 的位姿 | 机器人本体的位姿（要外参） |
+| 话题和坐标系的名字 | `/star_slam/...`，`world → imu` | 按 star-nav 的约定来。2026-12-28 接了 star-nav：名字不改，由 star-nav 的启动文件指定话题 |
+| 位姿是谁的 | IMU 的位姿 | 机器人本体的位姿（要外参）。2026-12-28 起给规划器的输出（3b）是本体的 |
 | 两种模式不一样的地方 | 写在第 3 节，不抹平 | 抹平（`lio` 按重力摆正、`slam` 丢掉初始化期间的位姿） |
 | 状态 | JSON 字符串 | 自定义消息类型 |
 | `star live` 的网络 | 容器用宿主机网络，ROS master 由使用者指定 | 容器里自己带驱动（镜像里现在没有 Livox 驱动） |

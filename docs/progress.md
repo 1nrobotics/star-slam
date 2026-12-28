@@ -298,3 +298,22 @@
 ## 2026-12-27
 
 - [system.md](system.md) 加了第 7b 节：`star` 建图和定位的流程图、每种异常怎么处理，对照代码写的。PR #14 的说明里是同样的内容。只改文档
+
+## 2026-12-28
+
+- 开始接 star-nav，先只用建图模式的里程计。接口、结果和后面的方案在 [star_nav_integration.md](star_nav_integration.md)
+  - 探查：用 star-nav 的仿真器生成 Lite3 走 73 m 的 IMU 和雷达数据，跑 `mode:=star`，和真值比。每种装法只跑了一次，噪声是设的
+  - 水平误差最大 0.2–0.4 m；Mid-360 平装时几乎看不到地面，高度漂 1.16 m，低头 30° 时 0.37 m
+  - star-nav 的 `cmu` 规划器在里程计停了以后会一直发最后的速度（读代码得到），接之前要先加保护
+- `star` 建图加了给规划器的输出（[modes.md](modes.md) 3b）：`/star_slam/local_odometry`、`/star_slam/local_cloud`，机体位姿、z 轴竖直、回环时不跳、里程计失败就停发。默认不开
+- star-nav 的改动开了 [star-nav #81](https://github.com/1nrobotics/star-nav/pull/81)
+- 用 TudoRun 回放验证 star-nav 的规划器，目标点一直在机器人前面 3 m（开环，每种一次）
+  - `cmu` 能用：几乎不停，局部路径 414 次里 1 次穿过障碍物（TudoRun04）；里程计停了以后 0.49 s 停下
+  - `lite` 修了两个缺陷（天花板当障碍物、换目标点时停一下），但 TudoRun04 上真实走过的路仍有 37% 的时间被它当成堵住，没有调参
+- `--bag-clock` 下 bag 放完后时钟停住，FAST-LIO2 退不出来、耗时日志丢失：退出时让时钟继续走
+- 检查：pytest 93 项；smoke 的 `star`、`lio`、`slam` 交叉验证 OK。验收序列没有重跑（默认的输出和计算没有变）
+- 没解决的：
+  - 高度的缓慢漂移 `status` 查不出来
+  - 闭环没有跑，10 Hz 里程计够不够不知道
+  - `lite` 把起伏的地面当成台阶
+  - rosbag 在磁盘剩余不到 1 GB 时会停止录制，长的运行之前先看剩余空间

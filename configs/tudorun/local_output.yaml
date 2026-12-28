@@ -1,0 +1,16 @@
+# star_slam local output (docs/modes.md, section 3b) for TudoRun: a Unitree Go2 with a Livox Mid-360.
+# Everything else is as for RTK-SLAM (configs/rtk_slam).
+# TudoRun does not say where the lidar sits on the robot. [data] = measured from our FAST-LIO2 runs of the
+# 8 sequences (docs/star_nav_integration.md, section 2.1), not a calibration.
+star_slam:
+    local_output:
+        frame: local               # [star]
+        body_frame: base           # [star]
+        level_seconds: 3.0         # [star] s; up is then 0.5-1.1 deg off the floor's normal. With 1 s: 4 deg on
+                                   #        TudoRun03, which starts walking after 1 s
+        body_in_imu: [0, 0, -0.14, 0, 0, 0]    # x, y, z (m), roll, pitch, yaw (deg). [data] the IMU's x axis is
+                                   #        the direction of travel (median within 6 deg). z: the point 0.34 m above
+                                   #        the floor, the body height star-nav uses for a robot of this size (Lite3).
+                                   #        x, y are NOT known; 0 = straight below the IMU
+        start: [0, 0, 0.34, 0]     # x, y, z (m), yaw (deg) of the body at the first scan; floor at z = 0.
+                                   #        [data] the IMU is 0.47-0.50 m above the floor

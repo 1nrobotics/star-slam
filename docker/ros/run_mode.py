@@ -11,6 +11,11 @@ through the interface topics (docs/modes.md).
         runs until SIGINT/SIGTERM, then finishes in the same way. A second signal skips the
         wait for the final optimisation.
 
+--local-config (star, mapping): also publish /star_slam/local_odometry and /star_slam/local_cloud
+for a planner (docs/modes.md, section 3b); the poses are recorded.
+--bag-clock: --bag on the bag clock also in the other modes, for nodes outside that compare stamps
+with the time, as they would on a robot.
+
 slam mode with --bag runs on the bag clock (rosbag play --clock): Voxel-SLAM stamps its poses
 with ros::Time::now(), and only on the bag clock can they be matched to scans afterwards.
 
@@ -42,6 +47,7 @@ import rosgraph
 import rospy
 import yaml
 from nav_msgs.msg import Odometry
+from rosgraph_msgs.msg import Clock
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
@@ -80,6 +86,16 @@ def wait_finish_service(launch, log_name, timeout=60.0):
     raise SystemExit(f"/star_slam/finish did not appear within {timeout:.0f} s; see {log_name}")
 
 
+def run_clock_on(bag_end, halt):
+    """Publish /clock from the bag's end on, until `halt` is set. FAST-LIO2's loop sleeps on
+    this clock: while it stands still the node does not end on SIGINT, and is killed before it has
+    written its Log/."""
+    pub = rospy.Publisher("/clock", Clock, queue_size=10)
+    t0 = time.time()
+    while not halt.wait(0.005):
+        pub.publish(Clock(clock=rospy.Time.from_sec(bag_end + time.time() - t0)))
+
+
 def node_ended(log_name):
     """What star_slam_launch says about a node that ended by itself, or None."""
     with open(log_name, errors="ignore") as f:
@@ -108,6 +124,8 @@ def main():
     ap.add_argument("--mode", required=True, choices=sorted(UPSTREAM))
     ap.add_argument("--config", required=True, help="parameters of the upstream node (star: FAST-LIO2's)")
     ap.add_argument("--backend-config", help="star: the back end's parameters")
+    ap.add_argument("--local-config", help="star, mapping: parameters of the output for a planner")
+    ap.add_argument("--bag-clock", action="store_true", help="--bag: play with the bag clock (slam always does)")
     ap.add_argument("--map-dir", help="star: localize in this saved map (docs/map_localization.md)")
     ap.add_argument("--out", required=True)
     src = ap.add_mutually_exclusive_group(required=True)
@@ -125,6 +143,8 @@ def main():
         ap.error("--backend-config is for the star mode, and it needs one")
     if args.map_dir and args.mode != "star":
         ap.error("--map-dir is for the star mode")
+    if args.local_config and (args.mode != "star" or args.map_dir):
+        ap.error("--local-config is for mapping in the star mode")
     os.makedirs(args.out, exist_ok=True)
     with open(args.config) as f:
         cfg = yaml.safe_load(f)
@@ -164,12 +184,14 @@ def main():
         core = subprocess.Popen(["roscore"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         wait_master()
-        sim_time = bool(args.bag) and args.mode == "slam"
+        sim_time = bool(args.bag) and (args.mode == "slam" or args.bag_clock)
         launch_args = [f"mode:={args.mode}", f"config:={args.config}", f"sim_time:={str(sim_time).lower()}"]
         if args.mode == "star":
             launch_args += [f"backend_config:={args.backend_config}", f"out_dir:={backend_dir}", "record_realtime:=true"]
             if args.map_dir:
                 launch_args.append(f"map_dir:={args.map_dir}")
+            if args.local_config:
+                launch_args.append(f"local_config:={args.local_config}")
         launch = subprocess.Popen(["rosrun", "star_slam", "star_slam_launch"] + launch_args,
                                   stdout=log, stderr=subprocess.STDOUT, cwd=args.out)
         procs.append(launch)
@@ -194,6 +216,8 @@ def main():
             rec_topics.append("/star_slam/cloud_registered")
         if args.mode == "star":  # FAST-LIO2's own output, for traj_fast_lio.tum and the frames
             rec_topics += RECORD_TOPICS if (args.bag or args.record_cloud) else RECORD_TOPICS[:1]
+        if args.local_config:
+            rec_topics.append("/star_slam/local_odometry")
         rec = subprocess.Popen(["rosbag", "record", "-b", "2048", "-O", os.path.join(args.out, "record.bag")]
                                + rec_topics, stdout=log, stderr=subprocess.STDOUT)
         procs.append(rec)
@@ -221,6 +245,8 @@ def main():
             play = subprocess.Popen(["rosbag", "play", "--quiet", "-d", "2.0", "-r", str(args.rate)]
                                     + (["-s", str(args.start)] if args.start else [])
                                     + (["--clock"] if sim_time else [])
+                                    # finer than the 100 Hz default: loops of 100 Hz wait on this clock
+                                    + (["--hz", "1000"] if args.bag_clock else [])
                                     + [args.bag, "--topics"] + sensor_topics)
             procs.append(play)
             while play.poll() is None and launch.poll() is None and not done.is_set():
@@ -259,7 +285,11 @@ def main():
         result["finish_wall_s"] = time.time() - t_fin
 
         time.sleep(1.5)  # one more status message
+        clock_halt = threading.Event()
+        if args.bag and args.bag_clock and play.poll() is not None:
+            threading.Thread(target=run_clock_on, args=(result["bag_end"], clock_halt), daemon=True).start()
         stop(launch)  # FAST-LIO2 writes Log/ on exit
+        clock_halt.set()
         halt.set()
         for th in samplers:
             th.join()

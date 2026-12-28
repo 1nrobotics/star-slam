@@ -10,6 +10,7 @@ from rosbags.typesys import Stores, get_typestore
 
 from star import export
 from star.methods import modes, prior_map
+from star.paths import REPO_ROOT
 
 from conftest import header
 
@@ -265,6 +266,29 @@ def test_star_copies_both_configs(tmp_path, monkeypatch):
     assert modes._container_args("star", tmp_path) == ["--backend-config", "/backend_config.yaml"]
     with pytest.raises(SystemExit):
         modes._prepare("lio", tmp_path / "l", "img", None, {}, backend_config=tmp_path / "star_slam_config.yaml")
+
+
+def test_star_local_output(tmp_path, monkeypatch):
+    calls = []
+
+    def run(cmd, **_):
+        calls.append(cmd)
+        return type("R", (), {"stdout": "sha256:x\n", "returncode": 0})()
+    monkeypatch.setattr(modes.subprocess, "run", run)
+    monkeypatch.setattr(modes, "_finish", lambda *a, **k: {})
+    monkeypatch.setenv("ROS_MASTER_URI", "http://robot:11311")
+    local = REPO_ROOT / "configs" / "tudorun" / "local_output.yaml"
+    out = tmp_path / "a"
+    modes.run("star", tmp_path / "x.bag", out, "img", local_config=local, host_ros=True)
+    cmd = calls[-1]
+    assert f"{out / 'local_output.yaml'}:/local_config.yaml:ro" in cmd and (out / "local_output.yaml").exists()
+    assert cmd[-3:] == ["--local-config", "/local_config.yaml", "--bag-clock"]
+    assert cmd[cmd.index("--network") + 1] == "host" and "ROS_MASTER_URI=http://robot:11311" in cmd
+    modes.run("star", tmp_path / "x.bag", tmp_path / "b", "img")
+    assert not {"--network", "--local-config", "--bag-clock"} & set(calls[-1])
+    for kw in ({"mode": "lio"}, {"mode": "star", "prior": tmp_path}):  # only where a failed odometry is noticed
+        with pytest.raises(SystemExit):
+            modes._prepare(kw.pop("mode"), tmp_path / "c", "img", None, {}, local_config=local, **kw)
 
 
 def test_star_localization_mounts_the_map(tmp_path, monkeypatch):

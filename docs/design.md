@@ -2,6 +2,8 @@
 
 > 2026-12-14：仓库的定位改为「定位系统 + 验证工具」，系统本身的设计见 [system.md](system.md)。本文关于 star-nav 衔接的部分已推迟；第 4 节的仓库结构以 system.md 第 6 节为准。
 
+> 2026-12-28：重新开始接 star-nav，先只用建图模式的里程计。接口和开环验证已经做了，结果和后面的方案见 [star_nav_integration.md](star_nav_integration.md)，和本文第 3 节不同的地方以那份为准。
+
 > 2026-12-19：lightning-lm 不集成进系统，仍然作为对标方法用于对比评估。做了探查运行（[lightning_lm_notes.md](lightning_lm_notes.md)）；下文里的 `star run lightning_lm` 和单独的 ROS2 镜像是否还照这样做没有定，见那份文档第 7 节。
 
 写于 2026-12-13。状态：范围已确认（见下），细节仍是提案。除了「已完成」标出的部分，这里描述的都还没实现。

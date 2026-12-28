@@ -29,6 +29,7 @@ from .fast_lio import git_rev
 
 NODE_ENDED = 3  # exit code of docker/ros/run_mode.py: a node ended by itself
 MAPPING_FAILED = 4  # ... star, mapping: the odometry failed (docs/mapping_failure.md)
+LOCAL_CONFIG = "local_output.yaml"  # in the run directory
 MODES = {
     "slam": {"config": voxel_slam.DEFAULT_CONFIG, "config_name": "voxel_slam_config.yaml",
              "upstream": "Voxel-SLAM", "commit_key": "voxel_slam_commit"},
@@ -42,7 +43,7 @@ MODES = {
 
 def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
              prior: Path | None = None, prior_jud: float | None = None,
-             backend_config: Path | None = None) -> list[str]:
+             backend_config: Path | None = None, local_config: Path | None = None) -> list[str]:
     """Copy the config(s), write meta.json, return the common part of the docker command."""
     m = MODES[mode]
     config = (config or m["config"]).resolve()
@@ -55,6 +56,12 @@ def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
                 "balm_commit": git_rev(REPO_ROOT / "third_party" / "BALM")}
     elif backend_config is not None:
         raise SystemExit("a back-end config is only for the star mode")
+    if local_config is not None:
+        if mode != "star" or prior is not None:
+            raise SystemExit("the local output is for mapping in the star mode: only there it is known when "
+                             "the odometry has failed")
+        shutil.copy(local_config.resolve(), out / LOCAL_CONFIG)
+        meta = {**meta, "local_config": str(local_config.resolve())}
     map_dir = None
     if prior is not None and mode == "star":
         # Localization in the map that a star-mode run saved (docs/map_localization.md).
@@ -85,6 +92,8 @@ def _prepare(mode: str, out: Path, image: str, config: Path | None, meta: dict,
         cmd += ["-v", f"{out / m['backend_config_name']}:/backend_config.yaml:ro"]
     if map_dir is not None:
         cmd += ["-v", f"{map_dir}:/map:ro"]
+    if local_config is not None:
+        cmd += ["-v", f"{out / LOCAL_CONFIG}:/local_config.yaml:ro"]
     return cmd
 
 
@@ -96,8 +105,17 @@ def _meta(out: Path) -> dict:
 def _container_args(mode: str, out: Path) -> list[str]:
     if mode != "star":
         return []
-    loc = _meta(out).get("localization")
-    return ["--backend-config", "/backend_config.yaml"] + (["--map-dir", "/map"] if loc else [])
+    meta = _meta(out)
+    return (["--backend-config", "/backend_config.yaml"] + (["--map-dir", "/map"] if meta.get("localization") else [])
+            + (["--local-config", "/local_config.yaml"] if meta.get("local_config") else []))
+
+
+def _host_network() -> list[str]:
+    cmd = ["--network", "host"]
+    for k in ("ROS_MASTER_URI", "ROS_IP", "ROS_HOSTNAME"):
+        if os.environ.get(k):
+            cmd += ["-e", f"{k}={os.environ[k]}"]
+    return cmd
 
 
 def _export(mode: str, out: Path, snap: bool) -> dict:
@@ -178,17 +196,20 @@ def _finish(mode: str, out: Path, keep_record: bool, snap: bool) -> dict:
 def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None, rate: float = 1.0,
         keep_record: bool = False, meta: dict | None = None, record_cloud: bool | None = None,
         start: float = 0.0, prior: Path | None = None, prior_jud: float | None = None,
-        backend_config: Path | None = None) -> dict:
+        backend_config: Path | None = None, local_config: Path | None = None, host_ros: bool = False) -> dict:
     """Replay `bag` through the mode, from `start` seconds into the bag. The world-frame scans
     are recorded (for map.pcd) in lio mode unless `record_cloud` says otherwise; slam mode takes
     its map from Voxel-SLAM's files. `prior` (slam): run directory whose saved map is loaded
-    (star/methods/prior_map.py)."""
+    (star/methods/prior_map.py). `local_config` (star): also publish the output for a planner.
+    `host_ros`: on the host's ROS network and the bag clock, for nodes on the host (a planner)."""
     bag, out = bag.resolve(), out.resolve()
     cmd = _prepare(mode, out, image, config, {"bag": str(bag), "rate": rate, "start": start, **(meta or {})},
-                   prior, prior_jud, backend_config)
+                   prior, prior_jud, backend_config, local_config)
+    if host_ros:
+        cmd += _host_network()
     cmd += ["-v", f"{bag.parent}:/data:ro", image, "python3", "/star_ros/run_mode.py", "--mode", mode,
             "--bag", f"/data/{bag.name}", "--config", "/config.yaml", "--out", "/out", "--rate", str(rate),
-            "--start", str(start)] + _container_args(mode, out)
+            "--start", str(start)] + _container_args(mode, out) + ["--bag-clock"] * host_ros
     if (mode == "lio") if record_cloud is None else record_cloud:
         cmd.append("--record-cloud")
     _check(subprocess.run(cmd).returncode, cmd)
@@ -196,7 +217,8 @@ def run(mode: str, bag: Path, out: Path, image: str, config: Path | None = None,
 
 
 def live(mode: str, out: Path, image: str, config: Path | None = None, record_raw: bool = False,
-         record_cloud: bool = False, meta: dict | None = None, backend_config: Path | None = None) -> dict:
+         record_cloud: bool = False, meta: dict | None = None, backend_config: Path | None = None,
+         local_config: Path | None = None) -> dict:
     """Run the mode on live sensor data until interrupted (Ctrl-C), then export.
 
     The container shares the host's network, so the sensor drivers can run on the host, in
@@ -204,11 +226,9 @@ def live(mode: str, out: Path, image: str, config: Path | None = None, record_ra
     through. If no ROS master is reachable, one is started in the container.
     """
     out = out.resolve()
-    cmd = _prepare(mode, out, image, config, {"live": True, **(meta or {})}, backend_config=backend_config)
-    cmd += ["--network", "host"]
-    for k in ("ROS_MASTER_URI", "ROS_IP", "ROS_HOSTNAME"):
-        if os.environ.get(k):
-            cmd += ["-e", f"{k}={os.environ[k]}"]
+    cmd = _prepare(mode, out, image, config, {"live": True, **(meta or {})}, backend_config=backend_config,
+                   local_config=local_config)
+    cmd += _host_network()
     cmd += [image, "python3", "/star_ros/run_mode.py", "--mode", mode, "--live",
             "--config", "/config.yaml", "--out", "/out"] + _container_args(mode, out)
     cmd += ["--record-raw"] * record_raw + ["--record-cloud"] * record_cloud

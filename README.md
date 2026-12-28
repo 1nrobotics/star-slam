@@ -31,6 +31,7 @@
 | [docs/lightning_lm_notes.md](docs/lightning_lm_notes.md) | lightning-lm 对标：核实结果和探查数字（不是正式结果）。它不集成进系统，只用来对比评估 |
 | [docs/map_reuse.md](docs/map_reuse.md) | 先建图、再在图里定位：Voxel-SLAM 能做到什么，怎么用，怎么评测 |
 | [docs/mapping_failure.md](docs/mapping_failure.md) | `star` 建图时里程计失败怎么判断、怎么挡在地图外面 |
+| [docs/star_nav_integration.md](docs/star_nav_integration.md) | 和 star-nav 联动：输出接口、用数据集回放验证规划器的结果、仿真闭环的方案（还没有做） |
 | [docs/map_localization.md](docs/map_localization.md) | `star` 模式存地图和在固定地图上定位：设计和用法；结果在 [docs/results/map_localization.md](docs/results/map_localization.md) |
 | [docs/results/modes.md](docs/results/modes.md) | 两种模式经统一接口的验证结果，与基线对照 |
 | [docs/results/voxel_slam.md](docs/results/voxel_slam.md) | 精度报告：Voxel-SLAM、FAST-LIO2 和 RTK 的对比 |

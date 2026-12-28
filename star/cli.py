@@ -91,6 +91,12 @@ def cmd_run(args):
             if args.method != "star":
                 sys.exit("--backend-config is only for star")
             kw["backend_config"] = Path(args.backend_config)
+        if args.local_config:
+            kw["local_config"] = Path(args.local_config)
+        if args.host_ros:
+            kw["host_ros"] = True
+        if kw.keys() & {"local_config", "host_ros"} and args.method not in modes.MODES:
+            sys.exit("--local-config and --host-ros are only for the modes")
         if args.method == "star_slam":
             sys.exit("full runs of the back end are the star mode: star run star --seq ... "
                      "(star_slam is only for --replay)")
@@ -146,7 +152,8 @@ def cmd_live(args):
         sys.exit("--backend-config is only for star")
     info = modes.live(args.mode, out, args.image, config=Path(args.config) if args.config else None,
                       record_raw=args.record_raw, record_cloud=args.record_cloud,
-                      backend_config=Path(args.backend_config) if args.backend_config else None)
+                      backend_config=Path(args.backend_config) if args.backend_config else None,
+                      local_config=Path(args.local_config) if args.local_config else None)
     _print_trajectories(info)
     print(f"run directory: {out}")
     if modes.problem(info):
@@ -332,6 +339,10 @@ def main(argv=None):
                    "sessions (default: Loop/jud_default of the config)")
     r.add_argument("--config", help="override the method config file (star: FAST-LIO2's)")
     r.add_argument("--backend-config", help="star: override the back end's config file")
+    r.add_argument("--local-config", metavar="FILE", help="star, mapping: also publish /star_slam/local_odometry "
+                   "and /star_slam/local_cloud for a planner, with this robot's parameters (docs/modes.md, 3b)")
+    r.add_argument("--host-ros", action="store_true", help="modes: on the host's ROS network (its master, if one is "
+                   "running) and the bag clock, for a planner on the host")
     r.add_argument("--name", help="run id (default: <method>_<seq>_<time>)")
     r.add_argument("--keep-record", action="store_true", help="keep the raw recorded bag")
     r.add_argument("--image", default=IMAGE)
@@ -345,6 +356,8 @@ def main(argv=None):
     lv.add_argument("--record-cloud", action="store_true", help="also record /star_slam/cloud_registered "
                     "(star: and FAST-LIO2's /cloud_registered_body)")
     lv.add_argument("--backend-config", help="star: the back end's parameters (default: the Mid-360 config)")
+    lv.add_argument("--local-config", metavar="FILE", help="star, mapping: also publish /star_slam/local_odometry "
+                   "and /star_slam/local_cloud for a planner, with this robot's parameters (docs/modes.md, 3b)")
     lv.add_argument("--image", default=IMAGE)
     lv.set_defaults(func=cmd_live)
 

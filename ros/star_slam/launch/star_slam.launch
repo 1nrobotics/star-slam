@@ -14,6 +14,9 @@
        backend_config (star): the back end's parameters (configs/<dataset>/star_slam_*.yaml).
        out_dir (star): where finish writes the poses, keyframes, loops and map.pcd; empty: no
        files. record_realtime (star): also write every published pose to out_dir.
+       local_config (star, mapping): also publish /star_slam/local_odometry and /star_slam/local_cloud
+       for a planner, with this robot's parameters (configs/<robot or dataset>/local_output.yaml;
+       docs/modes.md, section 3b).
        map_dir (star): localize in this saved map instead of mapping (docs/map_localization.md);
        TF map_frame -> odom_frame -> body_frame, /star_slam/odometry in map_frame once localized. -->
   <arg name="mode"/>
@@ -21,6 +24,7 @@
   <arg name="backend_config" default=""/>
   <arg name="out_dir" default=""/>
   <arg name="record_realtime" default="false"/>
+  <arg name="local_config" default=""/>
   <arg name="map_dir" default=""/>
   <arg name="map_frame" default="map"/>
   <arg name="odom_frame" default="odom"/>
@@ -45,6 +49,7 @@
   <group if="$(eval mode == 'star')">
     <!-- the file has a star_slam: section, which becomes the node's private parameters -->
     <rosparam command="load" file="$(arg backend_config)"/>
+    <rosparam command="load" file="$(arg local_config)" if="$(eval local_config != '')"/>
     <node pkg="star_slam" type="star_slam_node" name="star_slam" output="screen" required="true">
       <param name="world_frame" value="$(arg world_frame)"/>
       <param name="body_frame" value="$(arg body_frame)"/>

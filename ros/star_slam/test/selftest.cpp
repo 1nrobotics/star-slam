@@ -23,6 +23,7 @@
 #include "star_slam/match_check.h"
 #include "star_slam/loop_closer.h"
 #include "star_slam/map_io.h"
+#include "star_slam/local_frame.h"
 #include "star_slam/mapping_check.h"
 #include "star_slam/pose_graph.h"
 
@@ -485,6 +486,45 @@ static void test_gravity() {
   const double w = std::acos(std::min(1.0, walk.result().best().dot(down))) * 180 / M_PI;
   const double w0 = std::acos(std::min(1.0, walk.result().down_init.dot(down))) * 180 / M_PI;
   CHECK(w < 0.1 && w0 > 5, "gravity of a start in motion: %.3f deg (first samples only: %.1f deg)", w, w0);
+}
+
+static void test_local_frame() {
+  // The IMU is mounted turned and pitched on the body and the robot stands on a slope at the start; it
+  // moves from the first second on. The odom frame is the IMU frame at the first scan.
+  LocalFrameParams prm;
+  prm.imu_T_body = pose(0.1, -0.05, -0.2, 90, 30);
+  prm.start = Eigen::Vector3d(4, -2, 0.34);
+  prm.start_yaw = 0.7;
+  LocalFrame frame(prm);
+  GravityEstimator est;
+  const auto level_T_body = [](double t) { return pose(0.5 * std::max(0.0, t - 1), 0.1 * t, 0.3, 20 * t, 8); };
+  const Pose level_T_odom = level_T_body(0) * prm.imu_T_body.inverse();
+  double first = -1, trans = 0, rot = 0, point = 0;
+  for (int i = 0; i <= 2000; i++) {
+    const double t = 0.005 * i;
+    const Pose level_T_imu = level_T_body(t) * prm.imu_T_body.inverse();
+    const Pose odom_T_imu = level_T_odom.inverse() * level_T_imu;
+    if (i % 20 == 0) {
+      est.add_pose(t, Eigen::Quaterniond(odom_T_imu.linear()));
+      if (frame.add_scan(t, odom_T_imu, est.result())) {
+        if (first < 0) first = t;
+        // The start pose has the wanted position and heading; roll and pitch are the slope's.
+        const Pose local_T_level = pose(4, -2, 0.34, 0.7 * 180 / M_PI) *
+                                   pose(level_T_body(0).translation().x(), level_T_body(0).translation().y(),
+                                        level_T_body(0).translation().z(), 0).inverse();
+        double dt, dr;
+        error(frame.body(odom_T_imu), local_T_level * level_T_body(t), dt, dr);
+        trans = std::max(trans, dt);
+        rot = std::max(rot, dr);
+        const Eigen::Vector3d p(3, 1, 0.5);  // fixed in the level frame
+        point = std::max(point, (frame.imu(odom_T_imu) * (level_T_imu.inverse() * p) - local_T_level * p).norm());
+      }
+    }
+    est.add_imu(t, level_T_imu.linear().transpose() * Eigen::Vector3d(0, 0, 9.81));
+  }
+  CHECK(std::fabs(first - 3.0) < 1e-6, "local frame: first pose after %.2f s", first);
+  CHECK(trans < 2e-3 && rot < 0.02 && point < 2e-3, "local frame: body off by %.4f m, %.4f deg, a fixed point by %.4f m",
+        trans, rot, point);
 }
 
 // Two parallel walls, floor and ceiling, open at both ends: nothing holds the pose along x. With
@@ -1241,6 +1281,7 @@ int main(int argc, char **argv) {
   test_pose_graph();
   test_backend();
   test_gravity();
+  test_local_frame();
   test_match_check();
   test_loop_degeneracy();
   test_mapping_failure();

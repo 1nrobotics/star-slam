@@ -8,6 +8,9 @@
 //      ~cloud_registered  sensor_msgs/PointCloud2  the scan in the world frame (only with subscribers)
 //      ~status            std_msgs/String (JSON)   1 Hz (wall clock)
 //      TF ~world_frame -> ~body_frame (~publish_tf)
+//      ~local_odometry    nav_msgs/Odometry        only with ~local_output: the robot's body in a level
+//      ~local_cloud       sensor_msgs/PointCloud2  frame, without the jumps, and the scan in that frame
+//                                                  (local_frame.h; docs/modes.md, section 3b)
 //      ~finish (std_srvs/Trigger)  process what is pending, optimise the pose graph once more
 //                                  and, with ~out_dir set, write the result files, map.pcd and
 //                                  the map directory out_dir/map
@@ -72,6 +75,7 @@
 #include "star_slam/backend.h"
 #include "star_slam/correction_smoother.h"
 #include "star_slam/input_watch.h"
+#include "star_slam/local_frame.h"
 #include "star_slam/localizer.h"
 #include "star_slam/map_io.h"
 #include "star_slam/mapping_check.h"
@@ -204,6 +208,24 @@ LocalizerParams read_loc_params(ros::NodeHandle &pnh, const BackendParams &b) {
   return p;
 }
 
+LocalFrameParams read_local_params(ros::NodeHandle &pnh) {
+  LocalFrameParams p;
+  pnh.param("local_output/level_seconds", p.level_seconds, p.level_seconds);
+  std::vector<double> body, start;
+  if (!pnh.getParam("local_output/body_in_imu", body) || body.size() != 6)
+    throw std::runtime_error("star_slam: ~local_output/body_in_imu must be [x, y, z, roll, pitch, yaw] (m, deg)");
+  if (!pnh.getParam("local_output/start", start) || start.size() != 4)
+    throw std::runtime_error("star_slam: ~local_output/start must be [x, y, z, yaw] (m, deg)");
+  const double deg = M_PI / 180;
+  p.imu_T_body = make_pose(Eigen::AngleAxisd(body[5] * deg, Eigen::Vector3d::UnitZ()) *
+                               Eigen::AngleAxisd(body[4] * deg, Eigen::Vector3d::UnitY()) *
+                               Eigen::AngleAxisd(body[3] * deg, Eigen::Vector3d::UnitX()),
+                           Eigen::Vector3d(body[0], body[1], body[2]));
+  p.start = Eigen::Vector3d(start[0], start[1], start[2]);
+  p.start_yaw = start[3] * deg;
+  return p;
+}
+
 SmootherParams read_smoother_params(ros::NodeHandle &pnh) {
   SmootherParams p;
   pnh.param("localization/smooth", p.enable, p.enable);
@@ -263,6 +285,14 @@ class Node {
     } else {
       check_ = MappingCheck(read_check_params(pnh));
       watch_ = InputWatch(kMappingStale, kScanTime, steady());
+    }
+    if (pnh.hasParam("local_output")) {
+      if (loc_) throw std::runtime_error("star_slam: ~local_output is for mapping, not with a ~map_dir");
+      local_.reset(new LocalFrame(read_local_params(pnh)));
+      pnh.param<std::string>("local_output/frame", local_frame_, "local");
+      pnh.param<std::string>("local_output/body_frame", local_body_, "base");
+      pub_local_odom_ = pnh.advertise<nav_msgs::Odometry>("local_odometry", 100);
+      pub_local_cloud_ = pnh.advertise<sensor_msgs::PointCloud2>("local_cloud", 10);
     }
     sub_lidar_ = nh.subscribe<topic_tools::ShapeShifter>(
         pnh.param<std::string>("lidar_topic", nh.param<std::string>("common/lid_topic", "/livox/lidar")), 10,
@@ -344,8 +374,9 @@ class Node {
       else m << "scan at " << stamp << " after the one at " << before;
       return mapping_failed(why, stamp, m.str());
     }
-    const Pose W = backend_->add_scan(stamp, T, cloud);
     gravity_.add_pose(stamp, Eigen::Quaterniond(T.linear()));
+    if (local_) publish_local(odom->header.stamp, T, scan);
+    const Pose W = backend_->add_scan(stamp, T, cloud);
     const Pose C = W * T.inverse();
     if (have_correction_)
       jump_ = std::max(jump_, ((C * T).translation() - (correction_ * T).translation()).norm());
@@ -412,6 +443,31 @@ class Node {
     t.child_frame_id = child;
     fill(P, &t.transform);
     br_.sendTransform(t);
+  }
+
+  void publish_local(const ros::Time &stamp, const Pose &T, const pcl::PointCloud<pcl::PointXYZI> &scan) {
+    if (!local_->add_scan(stamp.toSec(), T, gravity_.result())) return;
+    const Pose B = local_->body(T);
+    const Eigen::Quaterniond q(B.linear());
+    nav_msgs::Odometry out;
+    out.header.stamp = stamp;
+    out.header.frame_id = local_frame_;
+    out.child_frame_id = local_body_;
+    out.pose.pose.position.x = B.translation().x();
+    out.pose.pose.position.y = B.translation().y();
+    out.pose.pose.position.z = B.translation().z();
+    out.pose.pose.orientation.x = q.x();
+    out.pose.pose.orientation.y = q.y();
+    out.pose.pose.orientation.z = q.z();
+    out.pose.pose.orientation.w = q.w();
+    pub_local_odom_.publish(out);
+    if (pub_local_cloud_.getNumSubscribers() == 0) return;
+    pcl::PointCloud<pcl::PointXYZI> local;
+    pcl::transformPointCloud(scan, local, local_->imu(T).matrix().cast<float>());
+    sensor_msgs::PointCloud2 c;
+    pcl::toROSMsg(local, c);
+    c.header = out.header;
+    pub_local_cloud_.publish(c);
   }
 
   void onScanLoc(const nav_msgs::OdometryConstPtr &odom, const pcl::PointCloud<pcl::PointXYZI> &scan,
@@ -712,7 +768,9 @@ class Node {
     if (last_wall_ < 0) s << "null"; else s << now - last_wall_;
     s << ", \"max_step_m\": " << step << ", \"keyframes\": " << b.keyframes << ", \"queue\": " << b.queue
       << ", \"loops\": " << b.loops << ", \"backend_ms\": " << b.last_ms << ", \"max_jump_m\": " << jump_
-      << ", \"resets\": " << resets_ << "}";
+      << ", \"resets\": " << resets_;
+    if (local_) s << ", \"local_output\": " << (local_->fixed() ? "true" : "false");
+    s << "}";
     }
     jump_ = 0;
     std_msgs::String msg;
@@ -738,6 +796,9 @@ class Node {
   InputWatch watch_;
   ros::WallTimer watch_timer_;
   MappingCheck check_;
+  std::unique_ptr<LocalFrame> local_;  // with ~local_output
+  std::string local_frame_, local_body_;
+  ros::Publisher pub_local_odom_, pub_local_cloud_;
   LocReason no_input_ = LocReason::none;  // mapping
   bool failure_told_ = false;
   std::string failure_message_;
